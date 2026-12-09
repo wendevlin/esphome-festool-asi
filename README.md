@@ -1,32 +1,35 @@
-# Festool-ASI-Empfänger für ESPHome
+# Festool ASI receiver for ESPHome
 
-> Inoffiziell, nicht mit Festool verbunden. Protokoll per Reverse Engineering ermittelt.
+> Unofficial and not affiliated with Festool. The protocol was reverse engineered.
 
-Ein ESP32 gibt sich als Festool-CT-Absaugmobil aus (Rolle A in [`docs/PROTOCOL.md`](docs/PROTOCOL.md)).
-Gekoppelte Festool-Bluetooth-Akkus melden ihm „Werkzeug an/aus“. Der ESP32 meldet das über die native
-ESPHome-API an Home Assistant und schaltet einen normalen Sauger über ein Relais mit Nachlaufzeit.
+An ESP32 poses as a Festool CT dust extractor (role A in [`docs/PROTOCOL.md`](docs/PROTOCOL.md)).
+Paired Festool Bluetooth batteries report "tool on/off" to it. The ESP32 reports this to Home
+Assistant over the native ESPHome API and switches a plain vacuum through a relay with a run-on
+delay.
 
-- External Component: `components/festool_asi/`
-- Beispielkonfiguration: `festool-asi-receiver.yaml` (generisches ESP32-DevKit, ESP-IDF)
-- Für Festool-CT-Absaugmobile mit Bluetooth gibt es die Home-Assistant-Integration
+- External component: `components/festool_asi/`
+- Example configuration: `festool-asi-receiver.yaml` (generic ESP32 DevKit, ESP-IDF)
+- For Festool CT dust extractors with Bluetooth there is the Home Assistant integration
   [`wendevlin/ha-festool-ct`](https://github.com/wendevlin/ha-festool-ct).
 
 ## Hardware
 
-| ESP32 | Anschluss |
+| ESP32 | Connection |
 |---|---|
-| GPIO26 (Substitution `relay_pin`) | Relaismodul oder SSR, das die Steckdose des Saugers schaltet |
-| 5 V / GND | Versorgung des Relaismoduls |
+| GPIO26 (substitution `relay_pin`) | Relay module or SSR that switches the vacuum's outlet |
+| 5 V / GND | Relay module supply |
 
-Der Sauger muss nach Rückkehr der Netzspannung von selbst wieder laufen (Schalter auf „Ein“).
-Netzspannung nur mit geeignetem, geprüftem Relaismodul bzw. SSR und Gehäuse schalten. Alternativ kann
-Home Assistant mit `binary_sensor.…_werkzeug_lauft` eine smarte Steckdose schalten.
+The vacuum must start by itself when power returns (switch left on). Only switch mains voltage with
+a suitable, certified relay module or SSR in a proper enclosure. Alternatively, Home Assistant can
+switch a smart plug with `binary_sensor.…_tool_running`.
 
-Die CI kompiliert für ESP32, ESP32-C3 und ESP32-C5 (Bluedroid). Auf echter Hardware ist noch nichts getestet. Damit passen auch fertige ESPHome-Zwischenstecker mit ESP32-C3/C5 (Relais-Pin aus der Hersteller-Config übernehmen). ESP8266 hat kein Bluetooth und geht nicht.
+CI compiles for ESP32, ESP32-C3 and ESP32-C5 (Bluedroid). Nothing has been tested on real hardware
+yet. Ready-made ESPHome smart plugs with an ESP32-C3/C5 work as well (take the relay pin from the
+vendor's configuration). The ESP8266 has no Bluetooth and does not work.
 
 ## Installation
 
-In der eigenen ESPHome-Konfiguration die Komponente direkt aus GitHub laden:
+Load the component from GitHub in your own ESPHome configuration:
 
 ```yaml
 external_components:
@@ -34,52 +37,52 @@ external_components:
     components: [festool_asi]
 ```
 
-Oder das Repo klonen und das Beispiel bauen:
+Or clone the repository and build the example:
 
 ```bash
-cp secrets.yaml.example secrets.yaml   # WLAN und API-Key eintragen
+cp secrets.yaml.example secrets.yaml   # fill in Wi-Fi and API key
 esphome run festool-asi-receiver.yaml
 ```
 
-`secrets.yaml` und `.esphome/` sind per `.gitignore` ausgeschlossen. Mit dem Standard-Toolchain
-`esp-idf` bauen (nicht `platformio`, nicht unter Windows): ESPHome bringt nur dort einen Workaround für
-ESP-IDF 5.5.6 mit, das sonst die Bond-Schlüssel beim erneuten Verschlüsseln verwirft.
+`secrets.yaml` and `.esphome/` are ignored by git. Build with the default `esp-idf` toolchain (not
+`platformio`, not on Windows): only there does ESPHome ship a workaround for ESP-IDF 5.5.6, which
+otherwise drops the bond keys when re-encrypting.
 
-## Akku koppeln
+## Pairing a battery
 
-1. In Home Assistant **„Akku koppeln“** drücken (oder Aktion `festool_asi.start_pairing`). Der
-   Kopplungsmodus (`binary_sensor` „Kopplungsmodus“) ist 60 s aktiv (`pairing_timeout`).
-2. Am Akku die Bluetooth-Taste drücken. Der Akku sendet ~15 s lang Kopplungs-Adverts.
-3. Der ESP32 verbindet sich, nimmt die Security-Request des Akkus an (LE Secure Connections,
-   Just Works, Bonding), speichert den Bond (Bluedroid/NVS) und trägt den Akku in einen Slot ein.
-   Im Log steht dann `Paired and bonded battery C9:00:… (serial …) in slot 0 'Akku 1'`.
-4. Nach 2 s trennt der ESP32. Ab jetzt verbindet er sich bei jedem Werkzeugstart.
+1. In Home Assistant press **"Pair battery"** (or run the action `festool_asi.start_pairing`). Pairing
+   mode (`binary_sensor` "Pairing mode") stays active for 60 s (`pairing_timeout`).
+2. Press the Bluetooth button on the battery. It sends pairing adverts for ~15 s.
+3. The ESP32 connects, accepts the battery's security request (LE Secure Connections, Just Works,
+   bonding), stores the bond (Bluedroid/NVS) and assigns the battery to a slot. The log then shows
+   `Paired and bonded battery C9:00:… (serial …) in slot 0 'Battery 1'`.
+4. The ESP32 disconnects after 2 s. From then on it connects on every tool start.
 
-Slot-Zuordnung: ein Slot mit passender `mac_address`, sonst einer mit passender `serial`, sonst der
-Slot, der diese MAC schon hatte, sonst der erste freie Slot (ohne `mac_address`/`serial`). Gelernte
-Slots werden in den ESPHome-Preferences (NVS) gespeichert und überstehen Neustarts. Die Zuordnung
-hängt an der Reihenfolge unter `batteries:`.
+Slot assignment: a slot with a matching `mac_address`, otherwise one with a matching `serial`,
+otherwise the slot that already had this MAC, otherwise the first free slot (without
+`mac_address`/`serial`). Learned slots are stored in the ESPHome preferences (NVS) and survive
+reboots. The assignment depends on the order under `batteries:`.
 
-In einem Kopplungsfenster können mehrere Akkus nacheinander gekoppelt werden. Ein Akku, für den der
-ESP32 schon einen Bond hat, wird im Kopplungsmodus neu gekoppelt (der alte Bond wird vorher gelöscht).
+Several batteries can be paired one after another in one pairing window. A battery the ESP32
+already has a bond for is paired again in pairing mode (the old bond is removed first).
 
-**„Alle Akkus vergessen“** trennt alle Verbindungen, löscht *alle* BLE-Bonds des ESP32 und leert die
-gelernten Slots. Per YAML gesetzte MAC/Seriennummern bleiben.
+**"Forget all batteries"** drops all connections, removes *all* BLE bonds of the ESP32 and clears
+the learned slots. MAC addresses and serials set in YAML stay.
 
-## Ablauf im Betrieb
+## Operation
 
-| Ereignis | Ergebnis |
+| Event | Result |
 |---|---|
-| Akku sendet beim Werkzeugstart den ~1-s-Advert-Burst (FE3A) | ESP32 stoppt kurz den Scan und verbindet sich direkt |
-| Verbindung steht | `running` = an (`on_tool_start`) |
-| Akku schreibt `01` auf `5f270001` | `running` = an |
-| Akku schreibt `02` | `running` = aus (`on_tool_stop`) |
-| Verbindung weg ohne `02` (z. B. Bohrschrauber) | `running` = aus |
+| Battery sends the ~1 s advert burst (FE3A) on tool start | ESP32 briefly stops scanning and connects directly |
+| Connection established | `running` = on (`on_tool_start`) |
+| Battery writes `01` to `5f270001` | `running` = on |
+| Battery writes `02` | `running` = off (`on_tool_stop`) |
+| Connection lost without `02` (e.g. drill driver) | `running` = off |
 
-`any_running` ist an, solange irgendein Akku läuft. Das Beispiel schaltet damit das Relais ein und
-nach Ende des letzten Werkzeugs nach der Nachlaufzeit („Nachlaufzeit“, `number`, 0–60 s) wieder aus.
+`any_running` is on while any battery is running. The example switches the relay on with it and,
+after the last tool stops, off again after the run-on delay ("Run-on delay", `number`, 0–60 s).
 
-## Konfiguration
+## Configuration
 
 ```yaml
 festool_asi:
@@ -87,84 +90,84 @@ festool_asi:
   pairing_timeout: 60s
   batteries:
     - id: battery_1
-      name: "Akku 1"              # Bezeichnung für Log und Automationen
+      name: "Battery 1"                # label for logs and automations
       mac_address: C9:00:00:00:00:01   # optional
-      serial: 12340001                 # optional (dezimal, wie im Advert)
-  on_tool_start:                  # Variablen: slot (uint8, ab 0), name (std::string)
+      serial: 12340001                 # optional (decimal, as in the advert)
+  on_tool_start:                  # variables: slot (uint8, from 0), name (std::string)
     - logger.log: { format: "Start %u %s", args: [slot, name.c_str()] }
   on_tool_stop:
     - ...
 ```
 
-Aktionen: `festool_asi.start_pairing` (optional `duration:`), `festool_asi.stop_pairing`,
+Actions: `festool_asi.start_pairing` (optional `duration:`), `festool_asi.stop_pairing`,
 `festool_asi.forget_batteries`.
 
-### Entitäten
+### Entities
 
-| Plattform | Schlüssel | pro | Bedeutung |
+| Platform | Key | Per | Meaning |
 |---|---|---|---|
-| `binary_sensor` | `running` | Akku (`battery: <id>`) | Werkzeug läuft |
-| `binary_sensor` | `connected` | Akku | BLE-Verbindung steht (Diagnose) |
-| `binary_sensor` | `any_running` | global | irgendein Werkzeug läuft |
-| `binary_sensor` | `pairing` | global | Kopplungsmodus aktiv |
-| `sensor` | `battery_level` | Akku | Ladestand in %, nur aus Kopplungs-Adverts (FE39 Byte 1) |
-| `text_sensor` | `serial`, `material`, `mac_address` | Akku | aus Herstellerdaten 0x044F bzw. Slot |
-| `button` | `start_pairing`, `forget_batteries` | global | siehe oben |
+| `binary_sensor` | `running` | battery (`battery: <id>`) | tool running |
+| `binary_sensor` | `connected` | battery | BLE link up (diagnostic) |
+| `binary_sensor` | `any_running` | global | any tool running |
+| `binary_sensor` | `pairing` | global | pairing mode active |
+| `sensor` | `battery_level` | battery | state of charge in %, only from pairing adverts (FE39 byte 1) |
+| `text_sensor` | `serial`, `material`, `mac_address` | battery | from manufacturer data 0x044F or the slot |
+| `button` | `start_pairing`, `forget_batteries` | global | see above |
 
-Mit der Beispielkonfiguration (Gerätename `festool-asi`, Friendly Name „Festool ASI“) heißen die
-Entitäten in Home Assistant z. B. `binary_sensor.festool_asi_werkzeug_lauft`,
-`binary_sensor.festool_asi_akku_1_werkzeug_lauft`, `binary_sensor.festool_asi_kopplungsmodus`,
-`sensor.festool_asi_akku_1_ladestand`, `switch.festool_asi_sauger`, `button.festool_asi_akku_koppeln`.
+With the example configuration (device name `festool-asi`, friendly name "Festool ASI") the entities
+in Home Assistant are called e.g. `binary_sensor.festool_asi_tool_running`,
+`binary_sensor.festool_asi_battery_1_tool_running`, `binary_sensor.festool_asi_pairing_mode`,
+`sensor.festool_asi_battery_1_level`, `switch.festool_asi_vacuum`, `button.festool_asi_pair_battery`.
 
-## Scan-Parameter und WLAN
+## Scan parameters and Wi-Fi
 
-BLE und WLAN teilen sich beim ESP32 ein Funkmodul. Der Akku sendet nur ~1 s lang (~30 Adverts/s),
-deshalb scannt das Beispiel durchgehend mit `interval: 320ms`, `window: 300ms` (≈94 % Duty Cycle),
-passiv. Längere Fenster (> 600 ms) lassen dem WLAN zu wenig Zeit. Ein Burst überspannt damit drei
-Scanfenster auf verschiedenen Kanälen und wird praktisch nie verpasst. Während eine Verbindung aufgebaut
-wird, setzt `esp32_ble_tracker` die Koexistenz kurz auf Bluetooth-Vorrang.
+BLE and Wi-Fi share one radio on the ESP32. The battery only advertises for ~1 s (~30 adverts/s), so
+the example scans continuously with `interval: 320ms`, `window: 300ms` (≈94 % duty cycle), passive.
+Longer windows (> 600 ms) leave too little time for Wi-Fi. A burst then spans three scan windows on
+different channels and is practically never missed. While a connection is being established,
+`esp32_ble_tracker` briefly gives Bluetooth priority in the coexistence arbiter.
 
-`esp32_ble: max_connections` muss mindestens der Zahl gleichzeitig laufender Akkus entsprechen
-(Beispiel: 3). `connection_timeout: 10s` begrenzt, wie lange ein verpasster Verbindungsversuch den
-Scanner blockiert.
+`esp32_ble: max_connections` must be at least the number of batteries running at the same time
+(example: 3). `connection_timeout: 10s` limits how long a missed connection attempt blocks the
+scanner.
 
-## Bekannte Grenzen / offene Punkte
+## Known limitations / open points
 
-- **Keine echte Hintergrundverbindung.** Bluedroid (ESP-IDF) unterstützt keine Accept-List-
-  Auto-Verbindung (`is_direct=false` ist dort nicht implementiert). Der ESP32 verbindet sich stattdessen
-  direkt, sobald er den Advert-Burst sieht. Das dauert typischerweise 50–200 ms länger als bei BlueZ.
-  Wird der Burst verpasst, gibt es bis zum nächsten Werkzeugstart keine Meldung.
-- **Bohrschrauber (DRC 18/4) schreibt weder `01` noch `02`.** Laufen = Verbindung steht; Stopp
-  wird erst gemeldet, wenn der Akku ~12,5 s nach dem Ausschalten die Verbindung trennt.
-- **Sperrzeit:** Ein neuer Burst kommt nur, wenn das Werkzeug lange genug aus war (11,5 s zu kurz,
-  24,5 s ok). Ein Neustart kurz nach dem Ausschalten wird ggf. nicht gemeldet.
-- **Ladestand** gibt es nur während des Kopplungsfensters (Taste am Akku), nicht im Betrieb.
-- **Ungetestet:** ob ein an diesen ESP32 gebundener Akku weiterhin mit einem echten CT funktioniert
-  (der Akku kann mehrere Bonds, ob ein neuer Bond einen alten verdrängt, ist offen).
-- Ob nach einer Wiederverbindung mit gespeichertem Schlüssel immer `AUTH_CMPL` kommt, ist für den
-  Betrieb egal (nur Log). Kurze Fehlverbindungen (Verbindung steht, Verschlüsselung scheitert)
-  erzeugen ein kurzes „läuft“; die Nachlaufzeit glättet das.
-- Beim Löschen von Bonds loggt `esp32_ble` eine harmlose Warnung „Ignoring unexpected GAP event type“.
-- Die Komponente setzt die Sicherheitsparameter von Bluedroid selbst (SC + Bonding, IO-Capability
-  „none“) und überschreibt damit `io_capability`/`auth_req_mode` von `esp32_ble`.
-- Sie schaltet `CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL` ab: Eine gescheiterte
-  Verschlüsselung (z. B. Verbindungsabbruch beim Verschlüsseln) löscht den Bond nicht mehr. Hat der
-  Akku seinen Bond verloren („Encryption failed … pair it again“ im Log), ihn neu koppeln.
-- **Verlorene Disconnect-Events:** Die Event-Queue von `esp32_ble` teilt sich den Platz mit
-  Scan-Ergebnissen. Damit ein Akku nicht für immer „läuft“, wenn bei blockiertem Main-Loop das
-  Trennungs-Event verloren geht, prüft die Komponente bestehende Verbindungen alle 20 s
-  (`esp_ble_gap_read_rssi`); schlägt das fehl, gilt die Verbindung als weg.
-- **Burst-Erkennung:** Laut Spec trägt der Tool-on-Burst nur FE3A (2 Byte). Außerhalb des
-  Kopplungsmodus wird bei einem gekoppelten Akku jedes FE3A-Advert als Werkzeugstart behandelt, auch
-  wenn es zusätzlich Kopplungsdaten (FE39 Familie 01) enthält. Eine so ausgelöste Verbindung zählt
-  erst als „läuft“, wenn der Akku `01` schreibt (sonst würde ein Druck auf die Kopplungstaste als
-  Werkzeugstart gelten).
-- **Seriennummer beim Koppeln:** FE39-Servicedaten und 0x044F-Herstellerdaten passen nicht zusammen
-  in ein 31-Byte-Advert. Kommt die Herstellerdaten-Hälfte nur in der Scan Response, sieht ein
-  passiver Scan keine Seriennummer; Slots mit `serial:` werden dann nicht zugeordnet. In dem Fall
-  `mac_address:` verwenden oder zum Koppeln `active: true` scannen.
-- Schreibvorgänge auf dem Kopplungs-Link werden ignoriert (kein kurzes „läuft“ beim Koppeln).
+- **No real background connection.** Bluedroid (ESP-IDF) does not support accept-list
+  auto-connect (`is_direct=false` is not implemented there). Instead the ESP32 connects directly as
+  soon as it sees the advert burst. This typically takes 50–200 ms longer than with BlueZ. If the
+  burst is missed, nothing is reported until the next tool start.
+- **The drill driver (DRC 18/4) writes neither `01` nor `02`.** Running = connection up; the stop is
+  only reported when the battery drops the connection ~12.5 s after switching off.
+- **Lockout:** a new burst only comes if the tool was off long enough (11.5 s too short, 24.5 s ok).
+  A restart shortly after switching off may not be reported.
+- **State of charge** is only available during the pairing window (button on the battery), not in
+  operation.
+- **Untested:** whether a battery bonded to this ESP32 still works with a real CT (the battery
+  accepts several bonds; whether a new bond evicts an old one is open).
+- Whether a reconnection with stored keys always produces `AUTH_CMPL` does not matter for operation
+  (log only). Short failed connections (link up, encryption fails) cause a short "running"; the
+  run-on delay smooths this out.
+- When bonds are removed, `esp32_ble` logs a harmless warning "Ignoring unexpected GAP event type".
+- The component sets Bluedroid's security parameters itself (SC + bonding, IO capability "none")
+  and overrides `io_capability`/`auth_req_mode` of `esp32_ble`.
+- It disables `CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL`: a failed encryption (e.g. a
+  link loss while encrypting) no longer removes the bond. If the battery lost its bond ("Encryption
+  failed … pair it again" in the log), pair it again.
+- **Lost disconnect events:** the `esp32_ble` event queue shares its space with scan results. So that
+  a battery does not stay "running" forever when a disconnect event is lost while the main loop is
+  blocked, the component checks existing connections every 20 s (`esp_ble_gap_read_rssi`); if that
+  fails twice, the connection counts as gone.
+- **Burst detection:** according to the spec, the tool-on burst only carries FE3A (2 bytes). Outside
+  pairing mode every FE3A advert of a paired battery counts as a tool start, even if it also carries
+  pairing data (FE39 family 01). A connection triggered that way only counts as "running" once the
+  battery writes `01` (otherwise a press of the pairing button would count as a tool start).
+- **Serial number when pairing:** FE39 service data and 0x044F manufacturer data do not fit together
+  in one 31-byte advert. If the manufacturer data only comes in the scan response, a passive scan
+  sees no serial; slots with `serial:` are then not matched. Use `mac_address:` in that case, or scan
+  with `active: true` for pairing.
+- Writes on the pairing link are ignored (no short "running" while pairing).
 
-## Lizenz
+## License
 
-MIT, siehe [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

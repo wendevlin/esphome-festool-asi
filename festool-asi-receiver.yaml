@@ -62,13 +62,13 @@ festool_asi:
     # Slots without mac_address are filled during pairing and kept across reboots.
     # mac_address / serial pin a battery to a slot.
     - id: battery_1
-      name: "Akku 1"
+      name: "Battery 1"
       # mac_address: C9:00:00:00:00:01
       # serial: 12340001
     - id: battery_2
-      name: "Akku 2"
+      name: "Battery 2"
     - id: battery_3
-      name: "Akku 3"
+      name: "Battery 3"
   on_tool_start:
     - logger.log:
         format: "Tool on battery slot %u (%s) started"
@@ -82,64 +82,64 @@ binary_sensor:
   - platform: festool_asi
     any_running:
       id: any_running
-      name: "Werkzeug läuft"
+      name: "Tool running"
       on_press:
         - script.stop: vacuum_run_on
         - switch.turn_on: vacuum_relay
       on_release:
         - script.execute: vacuum_run_on
     pairing:
-      name: "Kopplungsmodus"
+      name: "Pairing mode"
   - platform: festool_asi
     battery: battery_1
     running:
-      name: "Akku 1 Werkzeug läuft"
+      name: "Battery 1 tool running"
     connected:
-      name: "Akku 1 verbunden"
+      name: "Battery 1 connected"
   - platform: festool_asi
     battery: battery_2
     running:
-      name: "Akku 2 Werkzeug läuft"
+      name: "Battery 2 tool running"
   - platform: festool_asi
     battery: battery_3
     running:
-      name: "Akku 3 Werkzeug läuft"
+      name: "Battery 3 tool running"
 
 sensor:
   - platform: festool_asi
     battery: battery_1
     battery_level:
-      name: "Akku 1 Ladestand"
+      name: "Battery 1 level"
   - platform: festool_asi
     battery: battery_2
     battery_level:
-      name: "Akku 2 Ladestand"
+      name: "Battery 2 level"
 
 text_sensor:
   - platform: festool_asi
     battery: battery_1
     serial:
-      name: "Akku 1 Seriennummer"
+      name: "Battery 1 serial"
     material:
-      name: "Akku 1 Materialnummer"
+      name: "Battery 1 material"
     mac_address:
-      name: "Akku 1 MAC"
+      name: "Battery 1 MAC"
   - platform: festool_asi
     battery: battery_2
     serial:
-      name: "Akku 2 Seriennummer"
+      name: "Battery 2 serial"
 
 button:
   - platform: festool_asi
     start_pairing:
-      name: "Akku koppeln"
+      name: "Pair battery"
     forget_batteries:
-      name: "Alle Akkus vergessen"
+      name: "Forget all batteries"
 
 number:
   - platform: template
     id: run_on_delay
-    name: "Nachlaufzeit"
+    name: "Run-on delay"
     icon: mdi:timer-outline
     entity_category: config
     unit_of_measurement: s
@@ -154,7 +154,7 @@ switch:
   # Relay / SSR that switches the vacuum (the vacuum must restart on its own when power returns).
   - platform: gpio
     id: vacuum_relay
-    name: "Sauger"
+    name: "Vacuum"
     pin: ${relay_pin}
     restore_mode: ALWAYS_OFF
 
