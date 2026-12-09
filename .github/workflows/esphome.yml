@@ -1,0 +1,55 @@
+name: ESPHome
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [esp32, esp32c3, esp32c5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - name: Install ESPHome
+        run: |
+          uv venv --no-project --python 3.13
+          uv pip install "esphome==2026.11.*"
+      - name: Dummy secrets
+        run: |
+          cat > secrets.yaml <<'EOF'
+          wifi_ssid: ci-ssid
+          wifi_password: ci-password-123
+          api_encryption_key: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+          EOF
+      - name: Select variant
+        if: matrix.variant != 'esp32'
+        # The example targets a classic ESP32 DevKit; the variants only need another chip and a
+        # relay pin that exists on it.
+        run: |
+          sed -i -e 's/^  board: esp32dev$/  variant: ${{ matrix.variant }}/' \
+                 -e 's/relay_pin: GPIO26/relay_pin: GPIO2/' festool-asi-receiver.yaml
+          grep -n -A1 '^esp32:' festool-asi-receiver.yaml
+      - name: Validate
+        run: .venv/bin/esphome config festool-asi-receiver.yaml
+      - name: Cache ESP-IDF toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/esphome
+          key: esphome-idf-${{ runner.os }}-${{ matrix.variant }}-2026.11
+      - name: Compile
+        run: .venv/bin/esphome compile festool-asi-receiver.yaml
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Ruff
+        run: uvx ruff check . && uvx ruff format --check .

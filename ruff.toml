@@ -1,0 +1,14 @@
+# ESPHome external component code follows ESPHome's codegen conventions (untyped schema/to_code
+# functions, no docstrings, no package __init__ in components/).
+target-version = "py313"
+
+[lint]
+select = ["ALL"]
+ignore = [
+  "ANN", "ARG001", "D", "INP001", "CPY001", "COM812", "ISC001", "PLR2004", "TRY003", "EM101", "EM102",
+  "FBT001", "FBT002", "PLR0913",
+]
+
+[lint.isort]
+force-sort-within-sections = true
+combine-as-imports = true

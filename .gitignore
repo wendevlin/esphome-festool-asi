@@ -1,0 +1,4 @@
+# Local secrets and ESPHome build output
+secrets.yaml
+.esphome/
+.venv/
