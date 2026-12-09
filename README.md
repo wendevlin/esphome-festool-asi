@@ -1,5 +1,12 @@
 # Festool ASI receiver for ESPHome
 
+> [!WARNING]
+> **Alpha.** This project is at an early stage and has not been tested on real hardware yet.
+> Expect bugs and breaking changes.
+>
+> **AI-generated.** The code and documentation were largely written by an AI (Claude) and
+> reviewed by a human. Check the code before you rely on it.
+>
 > Unofficial and not affiliated with Festool. The protocol was reverse engineered.
 
 An ESP32 poses as a Festool CT dust extractor (role A in [`docs/PROTOCOL.md`](docs/PROTOCOL.md)).
