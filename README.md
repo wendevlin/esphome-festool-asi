@@ -4,8 +4,8 @@
 > **Alpha.** This project is at an early stage and has not been tested on real hardware yet.
 > Expect bugs and breaking changes.
 >
-> **AI-generated.** The code and documentation were largely written by an AI (Claude) and
-> reviewed by a human. Check the code before you rely on it.
+> **AI-generated.** The code and documentation were largely written by an AI (Claude) and have
+> not been reviewed by a human yet. Check the code before you rely on it.
 >
 > Unofficial and not affiliated with Festool. The protocol was reverse engineered.
 
