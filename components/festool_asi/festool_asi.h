@@ -150,6 +150,8 @@ class FestoolASI : public Component, public espbt::ESPBTClient {
 
   void add_battery(FestoolBattery *battery) { this->batteries_.push_back(battery); }
   void set_pairing_timeout(uint32_t timeout_ms) { this->pairing_timeout_ = timeout_ms; }
+  /// esp32_ble connection_timeout: Bluedroid gives up a connection attempt after this.
+  void set_connection_timeout(uint32_t timeout_ms) { this->opening_timeout_ = timeout_ms + 5000; }
 
 #ifdef USE_BINARY_SENSOR
   void set_any_running_binary_sensor(binary_sensor::BinarySensor *s) { this->any_running_bs_ = s; }
@@ -223,6 +225,8 @@ class FestoolASI : public Component, public espbt::ESPBTClient {
   void pairing_failed_(FestoolBattery *bat, const char *why);
 
   // tool state
+  /// Publish "connected: off" and "running: off" without waiting for link events.
+  void settle_link_down_(FestoolBattery *bat, const char *why);
   void set_running_(FestoolBattery *bat, bool running, const char *why);
   void publish_any_running_();
   void publish_slot_info_(FestoolBattery *bat);
@@ -256,6 +260,7 @@ class FestoolASI : public Component, public espbt::ESPBTClient {
   uint64_t pair_retry_address_{0};         ///< Address whose pairing just failed (short cool-down)
   uint32_t pair_retry_after_{0};
   uint32_t pairing_timeout_{60000};
+  uint32_t opening_timeout_{35000};  ///< connection_timeout + margin
   uint32_t pairing_until_{0};
   uint32_t last_no_slot_log_{0};
 

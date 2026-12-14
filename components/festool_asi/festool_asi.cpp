@@ -69,7 +69,6 @@ static constexpr uint16_t UNSET_CONN_ID = 0xFFFF;
 
 // Timeouts (ms)
 static constexpr uint32_t PENDING_TIMEOUT = 3000;         // tool-on burst lasts ~1 s
-static constexpr uint32_t OPENING_TIMEOUT = 35000;        // Bluedroid gives up after connection_timeout (<=30 s)
 static constexpr uint32_t CLOSING_TIMEOUT = 10000;        // wait for CLOSE_EVT
 static constexpr uint32_t LINK_SETUP_PHASE = 5000;        // SMP + discovery + first write after link-up
 static constexpr uint32_t PAIR_ENCRYPT_FALLBACK = 3000;   // battery should send a Security Request itself
@@ -116,8 +115,26 @@ void FestoolBattery::set_address_(uint64_t address, esp_ble_addr_type_t type) {
 // Setup / loop
 
 void FestoolASI::setup() {
-  for (auto *bat : this->batteries_) {
+  for (auto *bat : this->batteries_)
     this->load_slot_(bat);
+  // A learned address that another slot now has pinned in YAML belongs to that slot.
+  for (auto *bat : this->batteries_) {
+    if (!bat->learned_)
+      continue;
+    for (auto *other : this->batteries_) {
+      if (other != bat && other->configured_address_ == bat->address_) {
+        ESP_LOGW(TAG, "[%s] Its learned battery is now configured for %s; clearing this slot", bat->label_,
+                 other->label_);
+        bat->set_address_(0, BLE_ADDR_TYPE_RANDOM);
+        bat->learned_ = false;
+        bat->serial_ = bat->configured_serial_;
+        bat->material_ = 0;
+        this->save_slot_(bat);
+        break;
+      }
+    }
+  }
+  for (auto *bat : this->batteries_) {
 #ifdef USE_BINARY_SENSOR
     if (bat->running_bs_ != nullptr)
       bat->running_bs_->publish_initial_state(false);
@@ -201,7 +218,7 @@ void FestoolASI::housekeeping_(uint32_t now) {
         }
         break;
       case LinkState::OPENING:
-        if (age > OPENING_TIMEOUT) {
+        if (age > this->opening_timeout_) {
           ESP_LOGW(TAG, "[%s] No result for the connection attempt, giving up", bat->label_);
           this->set_link_(bat, LinkState::IDLE);
           this->pairing_failed_(bat, "connection attempt timed out");
@@ -210,6 +227,9 @@ void FestoolASI::housekeeping_(uint32_t now) {
       case LinkState::CLOSING:
         if (age > CLOSING_TIMEOUT) {
           ESP_LOGW(TAG, "[%s] No CLOSE event after disconnect, re-arming anyway", bat->label_);
+          // The link events may have been lost (or not matched any more after a forget): settle the
+          // entities, a tool must not stay "running".
+          this->settle_link_down_(bat, "no close event");
           bat->conn_id_ = UNSET_CONN_ID;
           this->set_link_(bat, LinkState::IDLE);
         }
@@ -319,8 +339,16 @@ void FestoolASI::forget_batteries() {
 
   if (this->pairing_slot_ != nullptr)
     this->pairing_failed_(this->pairing_slot_, "forget requested");
-  for (auto *bat : this->batteries_)
+  for (auto *bat : this->batteries_) {
+    // The link events can no longer be matched once the address is cleared: report the tool as stopped
+    // and the link as down now.
+    if (bat->configured_address_ == 0)
+      this->settle_link_down_(bat, "battery forgotten");
     this->close_link_(bat);
+    // A connection attempt cannot be cancelled; its OPEN event (unmatched then) closes the link.
+    if (bat->configured_address_ == 0 && bat->link_ == LinkState::OPENING)
+      this->set_link_(bat, LinkState::IDLE);
+  }
 
   if (esp32_ble::global_ble != nullptr && esp32_ble::global_ble->is_active()) {
     int num = esp_ble_get_bond_device_num();
@@ -380,10 +408,13 @@ void FestoolASI::forget_battery(FestoolBattery *bat) {
   if (bat->pairing_)
     this->pairing_failed_(bat, "forget requested");
   // The link events can no longer be matched to the slot once its address is cleared, so report the
-  // tool as stopped now.
-  if (bat->running_)
-    this->set_running_(bat, false, "battery forgotten");
+  // tool as stopped and the link as down now.
+  if (bat->configured_address_ == 0)
+    this->settle_link_down_(bat, "battery forgotten");
   this->close_link_(bat);
+  // A connection attempt cannot be cancelled; its OPEN event (unmatched then) closes the link.
+  if (bat->configured_address_ == 0 && bat->link_ == LinkState::OPENING)
+    this->set_link_(bat, LinkState::IDLE);
 
   const bool ble_active = esp32_ble::global_ble != nullptr && esp32_ble::global_ble->is_active();
   for (uint64_t address : addresses) {
@@ -837,6 +868,15 @@ void FestoolASI::on_link_down_(FestoolBattery *bat, int reason) {
   bat->running_on_write_only_ = false;
 }
 
+void FestoolASI::settle_link_down_(FestoolBattery *bat, const char *why) {
+#ifdef USE_BINARY_SENSOR
+  if (bat->connected_bs_ != nullptr && bat->connected_bs_->state)
+    bat->connected_bs_->publish_state(false);
+#endif
+  if (bat->running_)
+    this->set_running_(bat, false, why);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tool state
 
@@ -981,8 +1021,11 @@ void FestoolASI::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_
       }
       // BUSY (another RSSI read pending, e.g. a second battery or a ble_client RSSI sensor) and NOMEM
       // say nothing about the link. Anything else twice in a row means the link is gone.
-      if (status == ESP_BT_STATUS_BUSY || status == ESP_BT_STATUS_NOMEM)
+      if (status == ESP_BT_STATUS_BUSY || status == ESP_BT_STATUS_NOMEM) {
+        // Retry soon, staggered per slot: two slots on the same cadence would keep colliding.
+        bat->last_link_check_ = millis() - LINK_CHECK_INTERVAL + 1000 + 300 * bat->index_;
         return;
+      }
       if (++bat->link_check_failures_ < 2) {
         bat->last_link_check_ = millis() - LINK_CHECK_INTERVAL + 2000;  // re-check in ~2 s
         return;

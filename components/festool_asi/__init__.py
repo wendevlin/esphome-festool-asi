@@ -15,6 +15,7 @@ from esphome.const import (
     CONF_MAC_ADDRESS,
     CONF_NAME,
 )
+from esphome.core import CORE
 import esphome.final_validate as fv
 
 CODEOWNERS = []
@@ -157,6 +158,12 @@ async def to_code(config):
     esp32_ble.register_bt_logger(esp32_ble.BTLoggers.GATT, esp32_ble.BTLoggers.SMP)
 
     cg.add(var.set_pairing_timeout(config[CONF_PAIRING_TIMEOUT]))
+    # Give up on a connection attempt only after Bluedroid would have
+    # (esp32_ble connection_timeout).
+    if (
+        timeout := CORE.config.get("esp32_ble", {}).get("connection_timeout")
+    ) is not None:
+        cg.add(var.set_connection_timeout(timeout.total_milliseconds))
 
     for index, bconf in enumerate(config[CONF_BATTERIES]):
         bat = cg.new_Pvariable(bconf[CONF_ID], index)
