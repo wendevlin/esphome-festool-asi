@@ -43,6 +43,7 @@ StopPairingAction = festool_asi_ns.class_("StopPairingAction", automation.Action
 ForgetBatteriesAction = festool_asi_ns.class_(
     "ForgetBatteriesAction", automation.Action
 )
+ForgetBatteryAction = festool_asi_ns.class_("ForgetBatteryAction", automation.Action)
 
 
 BATTERY_SCHEMA = cv.Schema(
@@ -208,6 +209,25 @@ async def stop_pairing_to_code(config, action_id, template_arg, args):
 async def forget_batteries_to_code(config, action_id, template_arg, args):
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
+    return var
+
+
+@automation.register_action(
+    "festool_asi.forget_battery",
+    ForgetBatteryAction,
+    cv.maybe_simple_value(
+        {
+            cv.GenerateID(): cv.use_id(FestoolASI),
+            cv.Required(CONF_BATTERY): cv.use_id(FestoolBattery),
+        },
+        key=CONF_BATTERY,
+    ),
+    synchronous=True,
+)
+async def forget_battery_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_ID])
+    cg.add(var.set_battery(await cg.get_variable(config[CONF_BATTERY])))
     return var
 
 

@@ -93,6 +93,8 @@ class FestoolBattery {
   bool is_connected() const { return this->link_ == LinkState::UP; }
   /// Current battery address (configured or learned), 0 if the slot is empty.
   uint64_t get_address() const { return this->address_; }
+  /// A battery is assigned to this slot (paired, or its MAC is set in YAML).
+  bool is_paired() const { return this->address_ != 0; }
 
  protected:
   friend class FestoolASI;
@@ -169,6 +171,8 @@ class FestoolASI : public Component, public espbt::ESPBTClient {
   void stop_pairing();
   /// Close all links, remove all BLE bonds of this ESP and clear the learned slots.
   void forget_batteries();
+  /// Close the link of one slot, remove its bond and clear what the slot learned.
+  void forget_battery(FestoolBattery *bat);
 
   bool is_pairing() const { return this->pairing_active_; }
   bool any_running() const;
@@ -286,6 +290,15 @@ template<typename... Ts> class StartPairingAction : public Action<Ts...>, public
 template<typename... Ts> class StopPairingAction : public Action<Ts...>, public Parented<FestoolASI> {
  public:
   void play(const Ts &...x) override { this->parent_->stop_pairing(); }
+};
+
+template<typename... Ts> class ForgetBatteryAction : public Action<Ts...>, public Parented<FestoolASI> {
+ public:
+  void set_battery(FestoolBattery *battery) { this->battery_ = battery; }
+  void play(const Ts &...x) override { this->parent_->forget_battery(this->battery_); }
+
+ protected:
+  FestoolBattery *battery_{nullptr};
 };
 
 template<typename... Ts> class ForgetBatteriesAction : public Action<Ts...>, public Parented<FestoolASI> {

@@ -90,6 +90,10 @@ the component knows (learned and configured slots, plus a battery that is being 
 the learned slots. Other bonds of the ESP32, e.g. the one of a Festool CT (`festool_ct`), are
 kept. MAC addresses and serials set in YAML stay.
 
+To remove a single battery (sold, or to free its slot for another one) use the per-battery `forget`
+button or the action `festool_asi.forget_battery: battery_1`. It drops that battery's connection,
+removes its bond and clears the learned slot; the next battery paired goes into the first free slot.
+
 ## Operation
 
 | Event | Result |
@@ -121,7 +125,9 @@ festool_asi:
 ```
 
 Actions: `festool_asi.start_pairing` (optional `duration:`), `festool_asi.stop_pairing`,
-`festool_asi.forget_batteries`.
+`festool_asi.forget_batteries`, `festool_asi.forget_battery` (`battery: <id>`).
+
+In lambdas, `id(battery_1)->is_running()` and `id(battery_1)->is_paired()` give the state of a slot.
 
 ### Entities
 
@@ -134,6 +140,7 @@ Actions: `festool_asi.start_pairing` (optional `duration:`), `festool_asi.stop_p
 | `sensor` | `battery_level` | battery | state of charge in %, only from pairing adverts (FE39 byte 1) |
 | `text_sensor` | `serial`, `material`, `mac_address` | battery | from manufacturer data 0x044F or the slot |
 | `button` | `start_pairing`, `forget_batteries` | global | see above |
+| `button` | `forget` | battery | forget only this battery |
 
 With the example configuration (device name `festool-asi`, friendly name "Festool ASI") the entities
 in Home Assistant are called e.g. `binary_sensor.festool_asi_tool_running`,

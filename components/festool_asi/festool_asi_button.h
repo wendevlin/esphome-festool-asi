@@ -20,6 +20,15 @@ class ForgetBatteriesButton : public button::Button, public Parented<FestoolASI>
   void press_action() override { this->parent_->forget_batteries(); }
 };
 
+class ForgetBatteryButton : public button::Button, public Parented<FestoolASI> {
+ public:
+  void set_battery(FestoolBattery *battery) { this->battery_ = battery; }
+
+ protected:
+  void press_action() override { this->parent_->forget_battery(this->battery_); }
+  FestoolBattery *battery_{nullptr};
+};
+
 }  // namespace esphome::festool_asi
 
 #endif

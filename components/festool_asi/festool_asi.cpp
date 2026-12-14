@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstring>
 #include <memory>
 
@@ -359,6 +360,68 @@ void FestoolASI::forget_batteries() {
     this->publish_slot_info_(bat);
   }
   global_preferences->sync();
+}
+
+void FestoolASI::forget_battery(FestoolBattery *bat) {
+  char mac[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+  format_mac_addr_upper(bat->bda_, mac);
+  ESP_LOGW(TAG, "[%s] Forgetting battery %s: closing the link, removing its bond, clearing the slot", bat->label_,
+           bat->address_ != 0 ? mac : "(none)");
+  // Collect the addresses before a pairing attempt on this slot restores the previous one: the address
+  // being paired may already have a bond. Only these bonds are removed (other batteries and e.g. a
+  // Festool CT of the festool_ct component keep theirs).
+  std::vector<uint64_t> addresses;
+  auto add = [&addresses](uint64_t address) {
+    if (address != 0 && std::find(addresses.begin(), addresses.end(), address) == addresses.end())
+      addresses.push_back(address);
+  };
+  add(bat->address_);
+  if (bat->pairing_)
+    add(bat->pairing_prev_address_);
+
+  if (bat->pairing_)
+    this->pairing_failed_(bat, "forget requested");
+  // The link events can no longer be matched to the slot once its address is cleared, so report the
+  // tool as stopped now.
+  if (bat->running_)
+    this->set_running_(bat, false, "battery forgotten");
+  this->close_link_(bat);
+
+  const bool ble_active = esp32_ble::global_ble != nullptr && esp32_ble::global_ble->is_active();
+  for (uint64_t address : addresses) {
+    // Another slot may hold the same address (configured MAC); keep its bond then.
+    bool other_slot = false;
+    for (auto *other : this->batteries_) {
+      if (other != bat && other->address_ == address)
+        other_slot = true;
+    }
+    if (other_slot)
+      continue;
+    esp_bd_addr_t bda;
+    uint64_to_bda(address, bda);
+    format_mac_addr_upper(bda, mac);
+    if (!ble_active) {
+      ESP_LOGW(TAG, "BLE is not active, the bond of %s was not removed", mac);
+    } else if (is_bonded_(bda)) {
+      ESP_LOGI(TAG, "Removing bond %s", mac);
+      esp_ble_remove_bond_device(bda);
+    }
+  }
+
+  if (bat->configured_address_ == 0)
+    bat->set_address_(0, BLE_ADDR_TYPE_RANDOM);
+  bat->learned_ = false;
+  bat->serial_ = bat->configured_serial_;
+  bat->material_ = 0;
+  bat->battery_level_ = -1;
+  bat->paired_in_window_ = false;
+#ifdef USE_SENSOR
+  if (bat->battery_level_sensor_ != nullptr)
+    bat->battery_level_sensor_->publish_state(NAN);
+#endif
+  this->save_slot_(bat);
+  global_preferences->sync();
+  this->publish_slot_info_(bat);
 }
 
 FestoolBattery *FestoolASI::select_pairing_slot_(uint64_t address, uint32_t serial) {
