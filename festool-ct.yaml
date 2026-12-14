@@ -5,9 +5,9 @@
 substitutions:
   name: festool-ct
   friendly_name: Festool CT
-  # Bluetooth MAC address of the CT (e.g. from the nRF Connect app or `bluetoothctl scan on`; the CT
-  # advertises as "CTLC SYS I <serial>" for 60 s after holding its Bluetooth button for 3 s).
-  # 00:00:00:00:00:00 never connects.
+  # Bluetooth MAC address of the CT. Can stay 00:00:00:00:00:00: press "Pair CT" and hold the CT's
+  # Bluetooth button for 3 s, the ESP32 learns the address. Or set it here (e.g. from the nRF Connect
+  # app; the CT advertises as "CTLC SYS I <serial>" for 60 s after holding its Bluetooth button 3 s).
   ct_mac: "00:00:00:00:00:00"
 
 esphome:

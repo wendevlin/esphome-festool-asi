@@ -205,22 +205,28 @@ after each power-on of the CT. **Nothing of this has been tested on real hardwar
 
 ### Setup
 
-1. Find the CT's Bluetooth MAC address, e.g. with the nRF Connect app: hold the CT's Bluetooth
-   button `((•))` for 3 s (fast blue blink = app mode, 60 s) and look for `CTLC SYS I <serial>` (or
-   another `CT…` name). Put it into the `ct_mac` substitution of `festool-ct.yaml`.
-2. Flash the ESP32 (`esphome run festool-ct.yaml`).
-3. **Pair once:** hold the CT's Bluetooth button for 3 s (app mode). The ESP32 connects, pairs
-   (LE Secure Connections, Just Works, bonding) and stores the bond. The log shows
+1. Flash the ESP32 (`esphome run festool-ct.yaml`). The `ct_mac` substitution can stay
+   `00:00:00:00:00:00`.
+2. **Pair once:** press **"Pair CT"** (action `festool_ct.pair`), then hold the CT's Bluetooth
+   button `((•))` for 3 s (fast blue blink = app mode, 60 s). Within `pairing_timeout` (60 s) the
+   ESP32 takes the first CT that advertises (manufacturer data 0x044F prefix `06` or FE39 family
+   `07`), stores its address, connects, pairs (LE Secure Connections, Just Works, bonding) and
+   stores the bond. The log shows `Pairing mode: found CT 'CTLC SYS I …'`,
    `Link encrypted (paired and bonded …)` and `Connected (power 3, suction 33 %)`; "CT status"
    shows "Connected".
-4. From then on no button is needed: the CT advertises for ~15 s after each power-on, and the ESP32
+3. From then on no button is needed: the CT advertises for ~15 s after each power-on, and the ESP32
    connects and encrypts with the stored bond.
 
+Alternatively put the CT's MAC address into `ct_mac` (e.g. from the nRF Connect app; the CT
+advertises as `CTLC SYS I <serial>` in app mode) and only hold the CT's Bluetooth button for 3 s
+after flashing. An address learned with "Pair CT" is stored on the ESP32 and takes precedence over
+`ct_mac`.
+
 If the CT does not accept the stored key any more (e.g. it was reset), "CT status" shows "CT
-rejected the stored pairing: press 'Pair CT' …". Press **"Pair CT"** (action `festool_ct.pair`),
-which removes the CT's bond on the ESP32, then hold the CT's Bluetooth button for 3 s (app mode).
-The ESP32 never removes a bond by itself: timeouts or a lost link during encryption are only
-retried, so a good bond is not lost to a transient failure.
+rejected the stored pairing: press 'Pair CT' …". **"Pair CT"** removes the CT's bond on the ESP32
+and opens the pairing mode again; then hold the CT's Bluetooth button for 3 s (app mode). The same
+switches the ESP32 to another CT. The ESP32 never removes a bond by itself: timeouts or a lost link
+during encryption are only retried, so a good bond is not lost to a transient failure.
 
 ### How it works
 
@@ -256,13 +262,14 @@ always gives a new attempt. (A device without the FMP service, e.g. a wrong MAC,
 ```yaml
 ble_client:
   - id: ct_client
-    mac_address: C0:00:00:00:00:03   # the CT
+    mac_address: C0:00:00:00:00:03   # the CT, or 00:00:00:00:00:00 and learn it with "Pair CT"
     auto_connect: true               # required (festool_ct switches it off while pausing)
 
 festool_ct:
   - id: ct
     ble_client_id: ct_client
     poll_interval: 30s               # optional
+    pairing_timeout: 60s             # optional, how long "Pair CT" waits for a CT in app mode
 
 esp32_ble:
   max_connections: 4                 # batteries (festool_asi) + 1 per CT

@@ -1,7 +1,7 @@
 """Festool CT dust extractor control over Bluetooth LE (FMP).
 
-See docs/PROTOCOL.md, part B. Each CT needs its own `ble_client` (with the CT's MAC
-address); `festool_ct` is a node of that client.
+See docs/PROTOCOL.md, part B. Each CT needs its own `ble_client`; `festool_ct` is a node
+of that client. The CT's MAC address can be set there or learned with "Pair CT".
 """
 
 from esphome import automation
@@ -11,6 +11,7 @@ from esphome.components.esp32 import add_idf_sdkconfig_option
 import esphome.config_validation as cv
 from esphome.const import CONF_ID
 import esphome.final_validate as fv
+from esphome.helpers import fnv1_hash
 
 CODEOWNERS = []
 DEPENDENCIES = ["esp32", "ble_client"]
@@ -19,6 +20,7 @@ MULTI_CONF = True
 
 CONF_FESTOOL_CT_ID = "festool_ct_id"
 CONF_POLL_INTERVAL = "poll_interval"
+CONF_PAIRING_TIMEOUT = "pairing_timeout"
 CONF_SUCTION = "suction"
 CONF_AUTO_CONNECT = "auto_connect"
 
@@ -48,6 +50,11 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_POLL_INTERVAL, default="30s"): cv.All(
                 cv.positive_time_period_milliseconds,
                 cv.Range(min=cv.TimePeriod(seconds=5)),
+            ),
+            # How long "Pair CT" waits for a CT in app mode (app mode lasts 60 s).
+            cv.Optional(CONF_PAIRING_TIMEOUT, default="60s"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(seconds=10)),
             ),
         }
     )
@@ -91,6 +98,11 @@ async def to_code(config):
     # Adverts of the CT (battery levels in the manufacturer data).
     await esp32_ble_tracker.register_ble_device(var, config)
     cg.add(var.set_poll_interval(config[CONF_POLL_INTERVAL]))
+    cg.add(var.set_pairing_timeout(config[CONF_PAIRING_TIMEOUT]))
+    # The CT address learned in pairing mode is stored per festool_ct entry.
+    cg.add(
+        var.set_address_pref_hash(fnv1_hash(f"festool_ct_address_{config[CONF_ID].id}"))
+    )
     # Keep the bond when an encryption attempt fails (Bluedroid's default as central
     # removes it, and the CT then needs app mode again). festool_asi sets the same; the
     # component removes a bond itself after repeated rejections (festool_ct.cpp).

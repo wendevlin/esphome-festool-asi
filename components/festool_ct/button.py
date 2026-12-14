@@ -20,7 +20,8 @@ CONFIG_SCHEMA = cv.All(
                 FestoolCTIdentifyButton,
                 device_class=DEVICE_CLASS_IDENTIFY,
             ),
-            # Forgets the bond; the CT must then be put in app mode to pair again.
+            # Pairing mode: forgets the bond, then pairs the next CT in app mode
+            # (and learns its address).
             cv.Optional(CONF_PAIR): button.button_schema(
                 FestoolCTPairButton,
                 icon="mdi:bluetooth-connect",

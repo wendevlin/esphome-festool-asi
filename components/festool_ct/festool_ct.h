@@ -19,6 +19,8 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
+#include "esphome/core/preferences.h"
+#include "esphome/core/string_ref.h"
 #include "esphome/components/ble_client/ble_client.h"
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 
@@ -73,6 +75,9 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   float get_setup_priority() const override { return setup_priority::AFTER_BLUETOOTH; }
 
   void set_poll_interval(uint32_t ms) { this->poll_interval_ = ms; }
+  void set_pairing_timeout(uint32_t ms) { this->pairing_timeout_ = ms; }
+  /// Preference key for the learned CT address (unique per festool_ct entry).
+  void set_address_pref_hash(uint32_t hash) { this->address_pref_hash_ = hash; }
 
 #ifdef USE_BINARY_SENSOR
   void set_connected_binary_sensor(binary_sensor::BinarySensor *s) { this->connected_bs_ = s; }
@@ -98,8 +103,11 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   void set_suction(int percent);
   /// Light the CT's Bluetooth LED steadily for 10 s.
   void identify();
-  /// Forget this CT's bond and pair again on the next connection (CT must be in app mode).
+  /// Pairing mode for pairing_timeout: forgets this CT's bond and learns the address of the first CT that
+  /// advertises (put it in app mode); the ESP pairs on that connection. The learned address is stored
+  /// and replaces the ble_client mac_address from then on.
   void pair();
+  bool is_pairing() const { return this->pairing_; }
 
   bool is_connected() const { return this->phase_ == Phase::READY; }
   bool is_on() const { return this->state_.is_on(); }
@@ -163,6 +171,12 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   void publish_connected_(bool connected);
   void update_status_();
 
+  /// The advert comes from a Festool CT (manufacturer data 044F prefix 06 or FE39 family 07).
+  static bool is_ct_advert_(const espbt::ESPBTDevice &device);
+  /// Pairing mode: switch the ble_client to this CT and store its address.
+  void learn_address_(uint64_t address, const StringRef &name);
+  void stop_pairing_(const char *why);
+
   void configure_security_();
   bool is_bonded_();
   bool is_our_address_(const uint8_t *bda);
@@ -183,12 +197,15 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   number::Number *suction_number_{nullptr};
 #endif
 
+  ESPPreferenceObject address_pref_;
   fmp::FrameDecoder decoder_;
   fmp::CTState state_;
   Request queue_[QUEUE_SIZE];
   const char *last_status_{nullptr};
 
   uint32_t poll_interval_{30000};
+  uint32_t pairing_timeout_{60000};
+  uint32_t address_pref_hash_{0};
   uint32_t link_since_{0};     ///< millis() of the link-up
   uint32_t pending_since_{0};  ///< millis() the pending request was sent
   uint32_t last_poll_{0};
@@ -222,6 +239,7 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   bool connect_attempt_{false};  ///< ble_client was seen CONNECTING and the attempt has no outcome yet
   bool security_configured_{false};
   bool have_state_{false};
+  bool pairing_{false};  ///< pairing mode: learn the address of the next CT that advertises
 };
 
 // ---------------------------------------------------------------------------------------------
