@@ -103,9 +103,9 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   void set_suction(int percent);
   /// Light the CT's Bluetooth LED steadily for 10 s.
   void identify();
-  /// Pairing mode for pairing_timeout: forgets this CT's bond and learns the address of the first CT that
-  /// advertises (put it in app mode); the ESP pairs on that connection. The learned address is stored
-  /// and replaces the ble_client mac_address from then on.
+  /// Pairing mode for pairing_timeout: tries the first CT that advertises (put it in app mode) and pairs
+  /// with it; a stored bond the CT rejects is replaced. Only a successful connection stores the address
+  /// (it replaces the ble_client mac_address from then on); otherwise the previous CT is kept.
   void pair();
   bool is_pairing() const { return this->pairing_; }
 
@@ -176,6 +176,11 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   /// Pairing mode: switch the ble_client to this CT and store its address.
   void learn_address_(uint64_t address, const StringRef &name);
   void stop_pairing_(const char *why);
+  /// Another festool_ct entry already uses this address.
+  bool used_by_other_ct_(uint64_t address) const;
+  /// Drop queued commands that waited too long (also while the CT is not connected).
+  void expire_queue_(uint32_t now);
+  void remove_bond_(uint64_t address);
 
   void configure_security_();
   bool is_bonded_();
@@ -201,11 +206,13 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   fmp::FrameDecoder decoder_;
   fmp::CTState state_;
   Request queue_[QUEUE_SIZE];
+  Request pending_req_;  ///< the request in flight (a power command is re-queued if the link drops)
   const char *last_status_{nullptr};
 
   uint32_t poll_interval_{30000};
   uint32_t pairing_timeout_{60000};
   uint32_t address_pref_hash_{0};
+  uint64_t pairing_prev_address_{0};  ///< CT address before the pairing mode (restored if it fails)
   uint32_t link_since_{0};     ///< millis() of the link-up
   uint32_t pending_since_{0};  ///< millis() the pending request was sent
   uint32_t last_poll_{0};
@@ -239,7 +246,8 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   bool connect_attempt_{false};  ///< ble_client was seen CONNECTING and the attempt has no outcome yet
   bool security_configured_{false};
   bool have_state_{false};
-  bool pairing_{false};  ///< pairing mode: learn the address of the next CT that advertises
+  bool pairing_{false};            ///< pairing mode: learn the address of the next CT that advertises
+  bool pairing_candidate_{false};  ///< the ble_client address is a CT found in pairing mode, not yet paired
 };
 
 // ---------------------------------------------------------------------------------------------

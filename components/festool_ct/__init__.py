@@ -67,6 +67,13 @@ CONFIG_SCHEMA = cv.All(
 
 def _final_validate(config):
     full_config = fv.full_config.get()
+    scan = full_config.get("esp32_ble_tracker", {}).get("scan_parameters", {})
+    if scan.get("continuous") is False:
+        raise cv.Invalid(
+            "festool_ct needs esp32_ble_tracker to scan continuously "
+            "(scan_parameters: continuous: true); the CT only advertises for a few "
+            "seconds after power-on and in app mode"
+        )
     client_id = config[ble_client.CONF_BLE_CLIENT_ID]
     for client in full_config.get("ble_client", []):
         if client[CONF_ID] == client_id and not client.get(CONF_AUTO_CONNECT, True):

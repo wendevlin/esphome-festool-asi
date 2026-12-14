@@ -357,6 +357,9 @@ static void test_truncated() {
       "09 01",                             // truncated 64 bit
       "0d 01",                             // truncated 32 bit
       "08 ff ff ff ff ff ff ff ff ff ff 01",  // varint too long
+      "08 ff ff ff ff ff ff ff ff ff 02",  // 10th varint byte overflows 64 bits
+      "00 01",                             // field number 0
+      "f8 ff ff ff 1f 01",                 // field number 2^30-1 (> 2^29-1)
       "0a ff ff ff ff ff ff ff ff 7f",     // huge length
   };
   for (const char *c : cases) {

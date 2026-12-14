@@ -136,8 +136,10 @@ bool Reader::read_varint_(uint64_t &value) {
     if (this->pos_ >= this->len_)
       return false;  // truncated varint
     const uint8_t b = this->data_[this->pos_++];
-    if (shift < 64)
-      value |= static_cast<uint64_t>(b & 0x7F) << shift;
+    // The 10th byte (shift 63) may only carry the top bit; anything more overflows 64 bits.
+    if (shift == 63 && (b & 0x7E) != 0)
+      return false;
+    value |= static_cast<uint64_t>(b & 0x7F) << shift;
     if ((b & 0x80) == 0)
       return true;
     shift += 7;
@@ -151,6 +153,11 @@ bool Reader::next(Field &field) {
     return false;
   uint64_t tag;
   if (!this->read_varint_(tag)) {
+    this->error_ = true;
+    return false;
+  }
+  // Field numbers are 1..2^29-1; a larger one would alias a known field after narrowing.
+  if ((tag >> 3) == 0 || (tag >> 3) > 0x1FFFFFFFULL) {
     this->error_ = true;
     return false;
   }

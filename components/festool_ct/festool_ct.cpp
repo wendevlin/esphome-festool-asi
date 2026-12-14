@@ -41,10 +41,12 @@ ESPHOME_LOG_TAG(TAG, "festool_ct");
 // automatically (a transient failure must not cost a good bond); if the CT rejects our key, the
 // status asks for "Pair CT" + app mode.
 //
-// Pairing mode ("Pair CT"): forgets the bond and, for pairing_timeout, adopts the address of the first CT
-// that advertises (the user puts it in app mode). The address is stored in the preferences and replaces
-// the ble_client mac_address from then on, so the YAML can leave it at 00:00:00:00:00:00. Listeners see an
-// advert before ble_client does, so after the switch ble_client connects on that very advert.
+// Pairing mode ("Pair CT"): for pairing_timeout, the first CT that advertises (the user puts it in app
+// mode) becomes the candidate: the ble_client is switched to it. Listeners see an advert before
+// ble_client does, so ble_client connects on that very advert. A stored bond of the candidate is used
+// first and only removed if the CT rejects it. The address is stored in the preferences (and replaces the
+// ble_client mac_address from then on, so the YAML can leave it at 00:00:00:00:00:00) only once the CT
+// answers; if the pairing mode ends without that, the previous CT and its bond stay as they were.
 // ---------------------------------------------------------------------------------------------
 
 static constexpr uint16_t FESTOOL_COMPANY_ID = 0x044F;
@@ -119,7 +121,13 @@ static const char *phase_str(Phase phase) {
 // ---------------------------------------------------------------------------------------------
 // Setup / loop
 
+static std::vector<FestoolCT *> &ct_instances() {
+  static std::vector<FestoolCT *> instances;  // NOLINT
+  return instances;
+}
+
 void FestoolCT::setup() {
+  ct_instances().push_back(this);
   if (this->address_pref_hash_ != 0) {
     this->address_pref_ = global_preferences->make_preference<uint64_t>(this->address_pref_hash_);
     uint64_t stored = 0;
@@ -187,6 +195,8 @@ void FestoolCT::loop() {
 
   if (this->pending_ && now - this->pending_since_ > REQUEST_TIMEOUT)
     this->on_request_timeout_();
+  if (this->phase_ != Phase::READY)
+    this->expire_queue_(now);
 
   if (this->phase_ == Phase::READY) {
     if (!this->pending_ && this->queue_len_ == 0 && now - this->last_poll_ >= this->poll_interval_) {
@@ -284,21 +294,25 @@ void FestoolCT::pair() {
            "Pairing mode for %" PRIu32 " s: hold the CT's Bluetooth button for 3 s now (fast blue blink = app "
            "mode). The first CT that advertises is paired.",
            this->pairing_timeout_ / 1000);
-  if (this->phase_ != Phase::IDLE)
+  const bool was_connected = this->phase_ != Phase::IDLE;
+  if (was_connected)
     this->disconnect_("pairing requested");
   this->problem_ = Problem::NONE;
   this->failures_ = 0;
-  if (this->parent()->get_address() != 0 && this->is_bonded_()) {
-    esp_bd_addr_t bda;
-    memcpy(bda, this->parent()->get_remote_bda(), sizeof(bda));
-    esp_ble_remove_bond_device(bda);
+  if (was_connected) {
+    // Do not reconnect to the CT on its advertising right after this disconnect; its app mode (a later
+    // advert) is taken.
+    this->start_backoff_(BURST_QUIET);
+  } else {
+    this->stop_backoff_();
   }
-  this->stop_backoff_();
+  if (!this->pairing_) {
+    this->pairing_prev_address_ = this->parent()->get_address();
+    this->pairing_candidate_ = false;
+  }
   this->pairing_ = true;
   this->set_timeout("pairing", this->pairing_timeout_, [this]() { this->stop_pairing_("timed out"); });
   this->update_status_();
-  // The bond list changes asynchronously after the removal.
-  this->set_timeout("status", 1000, [this]() { this->update_status_(); });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -538,8 +552,19 @@ void FestoolCT::on_ready_() {
   this->connect_attempt_ = false;
   this->last_poll_ = millis();
   this->stop_backoff_();
-  if (this->pairing_)
+  if (this->pairing_ && this->pairing_candidate_) {
+    const uint64_t address = this->parent()->get_address();
+    if (this->address_pref_hash_ != 0) {
+      this->address_pref_.save(&address);
+      global_preferences->sync();
+    }
+    // A CT that was replaced keeps no bond on this ESP32.
+    if (this->pairing_prev_address_ != 0 && this->pairing_prev_address_ != address)
+      this->remove_bond_(this->pairing_prev_address_);
+    this->pairing_candidate_ = false;
+    this->pairing_prev_address_ = address;
     this->stop_pairing_("paired");
+  }
   ESP_LOGI(TAG, "[%s] Connected (power %d, suction %d %%)", this->parent()->address_str(), this->state_.power,
            this->state_.suction);
   this->publish_connected_(true);
@@ -554,6 +579,21 @@ void FestoolCT::on_link_down_(const char *why) {
   const bool was_encrypted = this->encrypted_;
   this->phase_ = Phase::IDLE;
   this->last_link_down_ = millis();
+  // A power command in flight may not have reached the CT: send it again after the reconnect (unless a
+  // newer one is queued). It keeps its creation time, so it still expires.
+  if (this->pending_ && this->pending_req_.kind == REQ_POWER) {
+    bool newer = false;
+    for (uint8_t i = 0; i < this->queue_len_; i++)
+      newer |= this->queue_[i].kind == REQ_POWER;
+    if (!newer) {
+      if (this->queue_len_ >= QUEUE_SIZE)
+        this->queue_len_--;
+      for (uint8_t i = this->queue_len_; i > 0; i--)
+        this->queue_[i] = this->queue_[i - 1];
+      this->queue_[0] = this->pending_req_;
+      this->queue_len_++;
+    }
+  }
   this->pending_ = false;
   this->decoder_.reset();
   this->encrypted_ = false;
@@ -611,8 +651,16 @@ void FestoolCT::fail_auth_(const char *why, bool key_rejected) {
     return;
   }
 
-  // With a bond. The bond is never removed here: a transient failure must not cost a good bond.
-  if (key_rejected) {
+  // With a bond. Outside the pairing mode the bond is never removed here: a transient failure must not
+  // cost a good bond.
+  if (key_rejected && this->pairing_) {
+    // The user is pairing: the CT forgot us (reset, or paired elsewhere). Pair fresh on the next advert
+    // (the CT is in app mode for 60 s).
+    ESP_LOGW(TAG, "[%s] %s: the CT rejected the stored pairing, removing it and pairing again",
+             this->parent()->address_str(), why);
+    this->remove_bond_(this->parent()->get_address());
+    this->failure_counted_ = true;
+  } else if (key_rejected) {
     // The CT refused our key (it was reset, or paired with something else). Only a new pairing helps.
     this->problem_ = Problem::KEY_REJECTED;
     ESP_LOGW(TAG,
@@ -728,6 +776,22 @@ void FestoolCT::send_next_() {
   }
 }
 
+void FestoolCT::expire_queue_(uint32_t now) {
+  uint8_t kept = 0;
+  for (uint8_t i = 0; i < this->queue_len_; i++) {
+    const Request &req = this->queue_[i];
+    if (now - req.created > (req.kind == REQ_POWER ? POWER_COMMAND_EXPIRY : COMMAND_EXPIRY)) {
+      ESP_LOGW(TAG, "[%s] Dropping a command that waited too long for the CT", this->parent()->address_str());
+      continue;
+    }
+    this->queue_[kept++] = req;
+  }
+  if (kept != this->queue_len_) {
+    this->queue_len_ = kept;
+    this->publish_state_();  // revert switch/number in the UI
+  }
+}
+
 bool FestoolCT::send_(const Request &req) {
   const int gattc_if = this->parent()->get_gattc_if();
   const uint16_t conn_id = this->parent()->get_conn_id();
@@ -761,6 +825,7 @@ bool FestoolCT::send_(const Request &req) {
     }
   }
   this->pending_ = true;
+  this->pending_req_ = req;
   this->pending_id_ = req_id;
   this->pending_kind_ = req.kind;
   this->pending_since_ = millis();
@@ -880,9 +945,17 @@ void FestoolCT::apply_state_(const fmp::CTState &state) {
 bool FestoolCT::parse_device(const espbt::ESPBTDevice &device) {
   // Pairing mode: adopt the first other CT that advertises, as long as no attempt is under way (the
   // current CT's own failed attempts are handled by the backoff below).
-  if (this->pairing_ && device.address_uint64() != this->parent()->get_address() && this->phase_ == Phase::IDLE &&
-      this->parent()->state() == espbt::ClientState::IDLE && is_ct_advert_(device))
-    this->learn_address_(device.address_uint64(), device.get_name());
+  // The CT that was just disconnected for the pairing mode advertises for a few seconds; that is not the
+  // user's app mode, so it is skipped then.
+  if (this->pairing_ && this->phase_ == Phase::IDLE && this->parent()->state() == espbt::ClientState::IDLE) {
+    const uint64_t candidate = device.address_uint64();
+    const bool current = candidate == this->parent()->get_address();
+    const bool just_dropped =
+        candidate == this->pairing_prev_address_ && millis() - this->last_link_down_ < BURST_QUIET;
+    if (!(current && this->pairing_candidate_) && !just_dropped && is_ct_advert_(device) &&
+        !this->used_by_other_ct_(candidate))
+      this->learn_address_(candidate, device.get_name());
+  }
   const uint64_t address = this->parent()->get_address();
   if (address == 0 || device.address_uint64() != address)
     return false;
@@ -1020,25 +1093,68 @@ bool FestoolCT::is_ct_advert_(const espbt::ESPBTDevice &device) {
 
 void FestoolCT::learn_address_(uint64_t address, const StringRef &name) {
   this->parent()->set_address(address);
+  this->pairing_candidate_ = true;
   this->problem_ = Problem::NONE;
   this->failures_ = 0;
   this->stop_backoff_();
-  ESP_LOGI(TAG, "[%s] Pairing mode: found CT '%.*s', pairing", this->parent()->address_str(), (int) name.size(),
+  ESP_LOGI(TAG, "[%s] Pairing mode: found CT '%.*s', connecting", this->parent()->address_str(), (int) name.size(),
            name.c_str());
-  if (this->address_pref_hash_ != 0) {
-    this->address_pref_.save(&address);
-    global_preferences->sync();
-  }
   this->update_status_();
 }
 
 void FestoolCT::stop_pairing_(const char *why) {
   if (!this->pairing_)
     return;
+  if (this->pairing_candidate_) {
+    // Timed out with a candidate that never answered: wait for an attempt under way to finish (setup
+    // has its own timeout), then go back to the previous CT.
+    if (this->phase_ != Phase::IDLE || this->parent()->state() != espbt::ClientState::IDLE) {
+      this->set_timeout("pairing", 2000, [this, why]() { this->stop_pairing_(why); });
+      return;
+    }
+    this->parent()->set_address(this->pairing_prev_address_);
+    this->pairing_candidate_ = false;
+    this->problem_ = Problem::NONE;
+    this->failures_ = 0;
+    this->stop_backoff_();
+    if (this->pairing_prev_address_ != 0)
+      ESP_LOGI(TAG, "[%s] No new CT paired, keeping the previous one", this->parent()->address_str());
+  }
   this->pairing_ = false;
   this->cancel_timeout("pairing");
   ESP_LOGI(TAG, "Pairing mode ended (%s)", why);
   this->update_status_();
+}
+
+bool FestoolCT::used_by_other_ct_(uint64_t address) const {
+  for (auto *other : ct_instances()) {
+    if (other != this && other->parent()->get_address() == address)
+      return true;
+  }
+  return false;
+}
+
+void FestoolCT::remove_bond_(uint64_t address) {
+  esp_bd_addr_t bda;
+  for (int i = 0; i < 6; i++)
+    bda[i] = static_cast<uint8_t>(address >> (40 - 8 * i));
+  int num = esp_ble_get_bond_device_num();
+  if (num <= 0)
+    return;
+  auto list = std::make_unique<esp_ble_bond_dev_t[]>(num);
+  if (esp_ble_get_bond_device_list(&num, list.get()) != ESP_OK)
+    return;
+  for (int i = 0; i < num; i++) {
+    if (memcmp(list[i].bd_addr, bda, sizeof(bda)) == 0) {
+      char mac[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+      format_mac_addr_upper(bda, mac);
+      ESP_LOGI(TAG, "Removing bond %s", mac);
+      esp_ble_remove_bond_device(bda);
+      // The bond list changes asynchronously after the removal.
+      this->set_timeout("status", 1000, [this]() { this->update_status_(); });
+      return;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
