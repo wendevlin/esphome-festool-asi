@@ -60,7 +60,7 @@ enum class Phase : uint8_t {
 enum class Problem : uint8_t {
   NONE,
   PAIRING_REJECTED,   ///< no bond, Just Works pairing failed: CT not in app mode
-  ENCRYPTION_FAILED,  ///< bond exists, but the CT rejected it
+  KEY_REJECTED,       ///< bond exists, but the CT rejected our key (re-pair needed)
   NO_FMP_SERVICE,     ///< not a CT, or a CT without the FE39 service
   NOT_RESPONDING,     ///< link up, but no (valid) answer to the state query
 };
@@ -90,7 +90,7 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   void set_suction_number(number::Number *n) { this->suction_number_ = n; }
 #endif
 
-  // --- commands (queued; sent once the CT answers, dropped after COMMAND_EXPIRY) ---
+  // --- commands (queued; sent once the CT answers; power commands wait up to 2 min, others 10 s) ---
   void turn_on() { this->set_power(true); }
   void turn_off() { this->set_power(false); }
   void set_power(bool on);
@@ -135,11 +135,15 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   void try_subscribe_();
   void on_subscribed_();
   void on_ready_();
-  void fail_auth_(const char *why, bool count_for_unpair);
+  void fail_auth_(const char *why, bool key_rejected);
   void fail_setup_(Problem problem, const char *why);
   /// Drop the link (if any) and treat it as down right away.
   void disconnect_(const char *why);
-  void start_backoff_(uint32_t ms);
+  /// Count a failed connection attempt (once per attempt); holds off after a few in a row.
+  void count_failure_();
+  /// Ignore the CT's adverts until `quiet_ms` after the last link-down (skips its post-disconnect
+  /// advertising); the first advert after that ends the hold-off.
+  void start_backoff_(uint32_t quiet_ms);
   void stop_backoff_();
 
   // requests
@@ -190,6 +194,8 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   uint32_t last_poll_{0};
   uint32_t last_control_{0};  ///< millis() of the last control command (stale-state guard)
   uint32_t last_adv_log_{0};
+  uint32_t last_link_down_{0};  ///< millis() of the end of the last link / connection attempt
+  uint32_t backoff_quiet_{0};   ///< adverts within this time after last_link_down_ are ignored
 
   uint16_t notify_handle_{0};  ///< 3734fe02
   uint16_t cccd_handle_{0};    ///< its client characteristic configuration descriptor
@@ -201,8 +207,7 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   uint8_t queue_len_{0};
   uint8_t next_req_id_{1};
   uint8_t pending_id_{0};
-  uint8_t failures_{0};             ///< consecutive failed connection setups
-  uint8_t encryption_failures_{0};  ///< consecutive rejected encryptions with a stored bond
+  uint8_t failures_{0};  ///< consecutive failed connection setups (saturating)
   uint8_t poll_failures_{0};
   int8_t battery_levels_[2]{-1, -1};
 
@@ -214,6 +219,7 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   bool had_bond_{false};          ///< a bond existed when the link came up
   bool failure_counted_{false};   ///< this link's failure was already counted
   bool backoff_{false};
+  bool connect_attempt_{false};  ///< ble_client was seen CONNECTING and the attempt has no outcome yet
   bool security_configured_{false};
   bool have_state_{false};
 };

@@ -84,7 +84,17 @@ binary_sensor:
       name: "Tool running"
       on_press:
         - script.stop: ct_run_on
-        - festool_ct.turn_on: ct
+        # Take the CT over only if it is not running already (e.g. started by hand); only then
+        # the run-on switches it off again.
+        - if:
+            condition:
+              not:
+                festool_ct.is_on: ct
+            then:
+              - globals.set:
+                  id: ct_started_by_tools
+                  value: "true"
+              - festool_ct.turn_on: ct
       on_release:
         - script.execute: ct_run_on
     pairing:
@@ -160,14 +170,27 @@ button:
     pair:
       name: "Pair CT"
 
+globals:
+  # true while the CT runs because a battery tool started it (not switched on by hand)
+  - id: ct_started_by_tools
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
 script:
   - id: ct_run_on
     mode: restart
     then:
       - delay: !lambda "return id(run_on_delay).state * 1000;"
-      # Only switch off if no other tool has started in the meantime.
+      # Only switch off if no other tool has started in the meantime, and only a CT the tools
+      # started. If the link is down, the command waits up to 2 min for the next connection.
       - if:
           condition:
-            binary_sensor.is_off: any_running
+            and:
+              - binary_sensor.is_off: any_running
+              - lambda: "return id(ct_started_by_tools);"
           then:
+            - globals.set:
+                id: ct_started_by_tools
+                value: "false"
             - festool_ct.turn_off: ct

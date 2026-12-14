@@ -33,11 +33,13 @@ ESPHOME_LOG_TAG(TAG, "festool_ct");
 //
 // Failures: every attempt that fails makes the CT advertise again for ~4 s, which could give an
 // endless connect/fail loop (and disturb other BLE devices). Retrying right away is still what
-// recovers from a transient failure, because a backoff longer than those ~4 s means the CT stays
-// silent until its next power-on or app mode. So: a failed pairing (no bond: the CT is not in app
-// mode) backs off at once (20 s, shorter than the 60 s of app mode); other failures are retried right
-// away and back off after three in a row. A bond the CT rejected three times in a row is removed, so
-// app mode alone is enough to pair again.
+// recovers from a transient failure. So: a failed pairing (no bond: the CT is not in app mode) holds
+// off at once, other failures after three in a row. A hold-off only ignores the adverts of the first
+// BURST_QUIET after our disconnect (the CT's own post-disconnect advertising); the first advert after
+// that can only come from a power-on or app mode, i.e. from the user, and ends the hold-off. So the
+// CT is never left unreachable when it is switched on or put in app mode. A bond is never removed
+// automatically (a transient failure must not cost a good bond); if the CT rejects our key, the
+// status asks for "Pair CT" + app mode.
 // ---------------------------------------------------------------------------------------------
 
 static constexpr uint16_t FESTOOL_COMPANY_ID = 0x044F;
@@ -56,21 +58,40 @@ static constexpr size_t MFR_BATTERY_2 = 9;
 static constexpr uint32_t REQUEST_TIMEOUT = 5000;
 static constexpr uint32_t STALE_STATE = 1500;     // state query answers right after a command may be old
 static constexpr uint32_t COMMAND_EXPIRY = 10000;  // a queued command is dropped after this
+// A power command waits longer for the CT: e.g. a turn-off at the end of the run-on while the link
+// is down is still sent when the CT reconnects (latest command wins).
+static constexpr uint32_t POWER_COMMAND_EXPIRY = 120000;
 // From link-up to the answer of the state query. Longer than the SMP timeout (30 s), so a pairing
 // attempt the CT ignores ends with AUTH_CMPL rather than with this timeout.
 static constexpr uint32_t SETUP_TIMEOUT = 40000;
 // Re-encryption with a stored bond is instant. If no AUTH_CMPL arrived by then, try to subscribe
 // anyway: the CCCD write tells whether the link is encrypted.
 static constexpr uint32_t ENCRYPT_FALLBACK = 5000;
-static constexpr uint32_t AUTH_BACKOFF = 20000;  // < 60 s app mode, > 4 s post-disconnect advertising
-static constexpr uint32_t FAILURE_BACKOFF_MIN = 30000;
-static constexpr uint32_t FAILURE_BACKOFF_MAX = 300000;
+// During a hold-off, adverts within this time after our disconnect are the CT's ~4 s of
+// post-disconnect advertising and are ignored; a later advert means power-on or app mode.
+static constexpr uint32_t BURST_QUIET = 6000;
+// A device without the FMP service (wrong MAC?) is retried less often; a power-cycled CT that hit a
+// discovery glitch is reconnected at its next power-on after this time.
+static constexpr uint32_t WRONG_DEVICE_QUIET = 60000;
 static constexpr uint8_t FAILURES_BEFORE_BACKOFF = 3;
 static constexpr uint8_t POLL_FAILURES_BEFORE_DISCONNECT = 2;
-// Rejected re-encryptions in a row (AUTH_CMPL failures with a stored bond) after which the bond is
-// considered dead and removed, so app mode alone is enough to pair again.
-static constexpr uint8_t ENCRYPTION_FAILURES_BEFORE_UNPAIR = 3;
 static constexpr uint32_t ADV_LOG_THROTTLE = 60000;
+
+// AUTH_CMPL failure reasons that mean the CT refused our key / the pairing (as opposed to timeouts,
+// a lost link or a busy SMP, which say nothing about the bond).
+static bool is_key_rejection(uint8_t reason) {
+  switch (reason) {
+    case ESP_AUTH_SMP_ENC_FAIL:
+    case ESP_AUTH_SMP_PAIR_AUTH_FAIL:
+    case ESP_AUTH_SMP_CONFIRM_VALUE_FAIL:
+    case ESP_AUTH_SMP_CONFIRM_FAIL:
+    case ESP_AUTH_SMP_PAIR_NOT_SUPPORT:
+    case ESP_AUTH_SMP_DHKEY_CHK_FAIL:
+      return true;
+    default:
+      return false;
+  }
+}
 
 static const char *phase_str(Phase phase) {
   switch (phase) {
@@ -113,10 +134,18 @@ void FestoolCT::loop() {
   }
 
   const uint32_t now = millis();
+  const auto st = this->parent()->state();
+
+  // Remember that ble_client started a connection attempt, so a failed OPEN is counted only for a real
+  // attempt (and once): see ESP_GATTC_OPEN_EVT.
+  if (st == espbt::ClientState::CONNECTING) {
+    this->connect_attempt_ = true;
+  } else if (st == espbt::ClientState::IDLE && this->phase_ == Phase::IDLE) {
+    this->connect_attempt_ = false;
+  }
 
   // Safety net for lost DISCONNECT/CLOSE events: ble_client's own state machine is authoritative.
   if (this->phase_ != Phase::IDLE) {
-    const auto st = this->parent()->state();
     if (st == espbt::ClientState::IDLE || st == espbt::ClientState::DISCONNECTING ||
         st == espbt::ClientState::INIT) {
       this->on_link_down_("link closed");
@@ -244,7 +273,6 @@ void FestoolCT::pair() {
     this->disconnect_("pairing requested");
   this->problem_ = Problem::NONE;
   this->failures_ = 0;
-  this->encryption_failures_ = 0;
   esp_bd_addr_t bda;
   memcpy(bda, this->parent()->get_remote_bda(), sizeof(bda));
   if (this->is_bonded_())
@@ -260,18 +288,32 @@ void FestoolCT::pair() {
 void FestoolCT::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                                     esp_ble_gattc_cb_param_t *param) {
   switch (event) {
-    case ESP_GATTC_CONNECT_EVT:
-      // The link layer is up (before OPEN_EVT). ble_client already started the MTU exchange.
-      this->on_link_up_();
+    case ESP_GATTC_CONNECT_EVT: {
+      // The link layer is up (before OPEN_EVT). ble_client already started the MTU exchange. A
+      // CONNECT_EVT while ble_client is not connecting (e.g. a late event of an abandoned attempt) is
+      // not a link of ours.
+      const auto st = this->parent()->state();
+      if (st == espbt::ClientState::CONNECTING || st == espbt::ClientState::CONNECTED) {
+        this->on_link_up_();
+      } else {
+        ESP_LOGD(TAG, "[%s] CONNECT_EVT while ble_client is %s, ignoring", this->parent()->address_str(),
+                 espbt::client_state_to_string(st));
+      }
       break;
+    }
 
     case ESP_GATTC_OPEN_EVT:
       if (param->open.status != ESP_GATT_OK && param->open.status != ESP_GATT_ALREADY_OPEN) {
         ESP_LOGD(TAG, "[%s] Connection failed, status 0x%02x", this->parent()->address_str(), param->open.status);
         if (this->phase_ != Phase::IDLE) {
-          this->on_link_down_("connection failed");
-        } else if (++this->failures_ >= FAILURES_BEFORE_BACKOFF) {
-          this->start_backoff_(FAILURE_BACKOFF_MIN);
+          this->on_link_down_("connection failed");  // counts the failure (once per link)
+        } else if (this->connect_attempt_) {
+          // ble_client was CONNECTING: a real failed attempt (OPEN events forwarded while it is IDLE
+          // are stale). Counted once: the flag is cleared here and on link-up.
+          this->connect_attempt_ = false;
+          this->last_link_down_ = millis();
+          this->count_failure_();
+          this->update_status_();
         }
         break;
       }
@@ -373,14 +415,13 @@ void FestoolCT::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_p
     ESP_LOGI(TAG, "[%s] Link encrypted (%s, auth mode 0x%02x)", this->parent()->address_str(),
              this->had_bond_ ? "stored bond" : "paired and bonded", auth.auth_mode);
     this->encrypted_ = true;
-    this->encryption_failures_ = 0;
     this->try_subscribe_();
     return;
   }
   char why[64];
   snprintf(why, sizeof(why), "%s failed (reason 0x%02x)", this->had_bond_ ? "encryption" : "pairing",
            auth.fail_reason);
-  this->fail_auth_(why, this->had_bond_);
+  this->fail_auth_(why, is_key_rejection(auth.fail_reason));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -390,6 +431,7 @@ void FestoolCT::on_link_up_() {
   // A link we already gave up on (disconnect requested while it was still opening) does not count.
   if (this->phase_ != Phase::IDLE || this->parent()->disconnect_pending())
     return;
+  this->connect_attempt_ = false;  // the attempt has its outcome; failures are counted per link now
   this->phase_ = Phase::ENCRYPTING;
   this->link_since_ = millis();
   this->encrypted_ = false;
@@ -474,6 +516,7 @@ void FestoolCT::on_ready_() {
   this->failures_ = 0;
   this->problem_ = Problem::NONE;
   this->poll_failures_ = 0;
+  this->connect_attempt_ = false;
   this->last_poll_ = millis();
   this->stop_backoff_();
   ESP_LOGI(TAG, "[%s] Connected (power %d, suction %d %%)", this->parent()->address_str(), this->state_.power,
@@ -489,6 +532,7 @@ void FestoolCT::on_link_down_(const char *why) {
   const Phase was = this->phase_;
   const bool was_encrypted = this->encrypted_;
   this->phase_ = Phase::IDLE;
+  this->last_link_down_ = millis();
   this->pending_ = false;
   this->decoder_.reset();
   this->encrypted_ = false;
@@ -514,12 +558,9 @@ void FestoolCT::on_link_down_(const char *why) {
         this->problem_ = Problem::PAIRING_REJECTED;
         ESP_LOGW(TAG, "[%s] Pairing did not complete. Put the CT in app mode: hold its Bluetooth button for 3 s "
                  "until the LED blinks blue fast.", this->parent()->address_str());
-        this->start_backoff_(AUTH_BACKOFF);
-      } else if (++this->failures_ >= FAILURES_BEFORE_BACKOFF && !this->backoff_) {
-        // Retrying right away catches the CT's ~4 s of advertising after a disconnect; after a few
-        // failures in a row, stop (the CT is then silent until its next power-on or app mode).
-        uint32_t ms = FAILURE_BACKOFF_MIN << std::min<uint8_t>(this->failures_ - FAILURES_BEFORE_BACKOFF, 4);
-        this->start_backoff_(std::min(ms, FAILURE_BACKOFF_MAX));
+        this->start_backoff_(BURST_QUIET);
+      } else {
+        this->count_failure_();
       }
     }
   }
@@ -533,45 +574,35 @@ void FestoolCT::on_link_down_(const char *why) {
   this->update_status_();
 }
 
-void FestoolCT::fail_auth_(const char *why, bool count_for_unpair) {
+void FestoolCT::fail_auth_(const char *why, bool key_rejected) {
   if (!this->had_bond_) {
     // Without a bond the CT only pairs in app mode. Retrying right away would only make it advertise
-    // and fail again; back off longer than its ~4 s of advertising after a disconnect, but shorter
-    // than the 60 s of app mode.
+    // and fail again: ignore its ~4 s of advertising after the disconnect; app mode (a new advert
+    // after that) is connected right away.
     this->problem_ = Problem::PAIRING_REJECTED;
     this->failure_counted_ = true;
     ESP_LOGW(TAG,
              "[%s] %s. Put the CT in app mode to pair: hold its Bluetooth button for 3 s until the LED blinks "
-             "blue fast. Next attempt in %" PRIu32 " s at the earliest.",
-             this->parent()->address_str(), why, AUTH_BACKOFF / 1000);
-    this->start_backoff_(AUTH_BACKOFF);
+             "blue fast.",
+             this->parent()->address_str(), why);
+    this->start_backoff_(BURST_QUIET);
     this->disconnect_(why);
     return;
   }
 
-  // With a bond: the CT rejected our key (it was reset, or forgot us) - or the attempt failed for a
-  // transient reason. Retry right away (on_link_down_() counts it as a failed setup); after
-  // ENCRYPTION_FAILURES_BEFORE_UNPAIR rejections in a row the bond is considered dead and removed,
-  // so that app mode alone is enough to pair again.
-  this->problem_ = Problem::ENCRYPTION_FAILED;
-  ESP_LOGW(TAG, "[%s] %s with the stored bond.", this->parent()->address_str(), why);
-  if (count_for_unpair && ++this->encryption_failures_ >= ENCRYPTION_FAILURES_BEFORE_UNPAIR) {
+  // With a bond. The bond is never removed here: a transient failure must not cost a good bond.
+  if (key_rejected) {
+    // The CT refused our key (it was reset, or paired with something else). Only a new pairing helps.
+    this->problem_ = Problem::KEY_REJECTED;
     ESP_LOGW(TAG,
-             "[%s] The CT rejected the bond %u times in a row; removing it. Put the CT in app mode (hold its "
-             "Bluetooth button for 3 s) to pair again.",
-             this->parent()->address_str(), this->encryption_failures_);
-    this->encryption_failures_ = 0;
-    this->failures_ = 0;
-    this->failure_counted_ = true;
-    this->problem_ = Problem::NONE;  // status: "Not paired: ..."
-    esp_bd_addr_t bda;
-    memcpy(bda, this->parent()->get_remote_bda(), sizeof(bda));
-    esp_ble_remove_bond_device(bda);
-    this->start_backoff_(AUTH_BACKOFF);
-    // The bond list changes asynchronously after the removal.
-    this->set_timeout("status", 1000, [this]() { this->update_status_(); });
+             "[%s] %s: the CT rejected the stored pairing. Press 'Pair CT' (festool_ct.pair) and hold the CT's "
+             "Bluetooth button for 3 s.",
+             this->parent()->address_str(), why);
+  } else {
+    // Timeout, lost link, busy SMP, ...: says nothing about the bond. Retry normally.
+    ESP_LOGW(TAG, "[%s] %s with the stored bond; retrying", this->parent()->address_str(), why);
   }
-  this->disconnect_(why);
+  this->disconnect_(why);  // on_link_down_() counts the failure
 }
 
 void FestoolCT::fail_setup_(Problem problem, const char *why) {
@@ -579,7 +610,7 @@ void FestoolCT::fail_setup_(Problem problem, const char *why) {
   if (problem == Problem::NO_FMP_SERVICE) {
     // Not going to change by retrying quickly.
     this->failure_counted_ = true;
-    this->start_backoff_(FAILURE_BACKOFF_MAX);
+    this->start_backoff_(WRONG_DEVICE_QUIET);
   }
   this->disconnect_(why);  // on_link_down_() counts the failure
 }
@@ -593,15 +624,28 @@ void FestoolCT::disconnect_(const char *why) {
   this->on_link_down_(why);
 }
 
-void FestoolCT::start_backoff_(uint32_t ms) {
-  ESP_LOGD(TAG, "[%s] Not connecting for %" PRIu32 " s", this->parent()->address_str(), ms / 1000);
+void FestoolCT::count_failure_() {
+  if (this->failures_ < UINT8_MAX)
+    this->failures_++;
+  if (this->failures_ >= FAILURES_BEFORE_BACKOFF && !this->backoff_) {
+    // Retrying right away catches the CT's ~4 s of advertising after a disconnect. After a few failures
+    // in a row, skip that advertising; the CT is reconnected at its next power-on or app mode.
+    ESP_LOGW(TAG, "[%s] %u failed connection attempts in a row; waiting for the CT's next power-on or app mode",
+             this->parent()->address_str(), this->failures_);
+    this->start_backoff_(BURST_QUIET);
+  }
+}
+
+void FestoolCT::start_backoff_(uint32_t quiet_ms) {
+  ESP_LOGD(TAG, "[%s] Ignoring the CT's adverts for %" PRIu32 " s after the disconnect",
+           this->parent()->address_str(), quiet_ms / 1000);
   this->backoff_ = true;
+  this->backoff_quiet_ = quiet_ms;
   this->parent()->set_auto_connect(false);
-  this->set_timeout("backoff", ms, [this]() { this->stop_backoff_(); });
+  this->update_status_();
 }
 
 void FestoolCT::stop_backoff_() {
-  this->cancel_timeout("backoff");
   if (this->backoff_)
     ESP_LOGD(TAG, "[%s] Connecting again on the next advert", this->parent()->address_str());
   this->backoff_ = false;
@@ -626,7 +670,7 @@ void FestoolCT::enqueue_(RequestKind kind, uint32_t field, const uint8_t *body, 
 
   if (this->phase_ != Phase::READY && kind != REQ_POLL) {
     ESP_LOGW(TAG, "[%s] CT not connected; the command is sent if it connects within %" PRIu32 " s",
-             this->parent()->address_str(), COMMAND_EXPIRY / 1000);
+             this->parent()->address_str(), (kind == REQ_POWER ? POWER_COMMAND_EXPIRY : COMMAND_EXPIRY) / 1000);
   }
   // The latest power/suction command replaces a queued one of the same kind.
   if (kind == REQ_POWER || kind == REQ_SUCTION || kind == REQ_POLL) {
@@ -653,7 +697,7 @@ void FestoolCT::send_next_() {
     for (uint8_t i = 1; i < this->queue_len_; i++)
       this->queue_[i - 1] = this->queue_[i];
     this->queue_len_--;
-    if (now - req.created > COMMAND_EXPIRY) {
+    if (now - req.created > (req.kind == REQ_POWER ? POWER_COMMAND_EXPIRY : COMMAND_EXPIRY)) {
       ESP_LOGW(TAG, "[%s] Dropping a command that waited too long for the CT", this->parent()->address_str());
       this->publish_state_();  // revert switch/number in the UI
       continue;
@@ -816,6 +860,12 @@ bool FestoolCT::parse_device(const espbt::ESPBTDevice &device) {
   const uint64_t address = this->parent()->get_address();
   if (address == 0 || device.address_uint64() != address)
     return false;
+  // Listeners see an advert before ble_client does, so ending the hold-off here lets ble_client connect
+  // on this very advert.
+  if (this->backoff_ && this->phase_ == Phase::IDLE && millis() - this->last_link_down_ > this->backoff_quiet_) {
+    ESP_LOGI(TAG, "[%s] The CT advertises again (switched on or app mode): connecting", this->parent()->address_str());
+    this->stop_backoff_();
+  }
   for (const auto &md : device.get_manufacturer_datas()) {
     if (md.uuid.type() != ble_device_base::ESPBTUUID::Type::UUID16 || md.uuid.uuid16() != FESTOOL_COMPANY_ID ||
         md.data.empty() || md.data[0] != CT_MANUFACTURER_PREFIX)
@@ -887,19 +937,21 @@ void FestoolCT::update_status_() {
         case Problem::PAIRING_REJECTED:
           status = "Pairing failed: hold the CT's Bluetooth button 3 s (app mode)";
           break;
-        case Problem::ENCRYPTION_FAILED:
-          status = "Bond rejected by the CT (retrying; or press Pair, then app mode)";
+        case Problem::KEY_REJECTED:
+          status = "CT rejected the stored pairing: press 'Pair CT' and hold the CT's Bluetooth button 3 s";
           break;
         case Problem::NO_FMP_SERVICE:
           status = "Not a CT: FMP service missing (check the MAC address)";
           break;
         case Problem::NOT_RESPONDING:
-          status = "CT not responding";
+          status = this->backoff_ ? "CT not responding: switch it off and on again" : "CT not responding (retrying)";
           break;
         default: {
           const bool ble_active = esp32_ble::global_ble != nullptr && esp32_ble::global_ble->is_active();
           if (ble_active && this->security_configured_ && !this->is_bonded_()) {
             status = "Not paired: hold the CT's Bluetooth button 3 s (app mode)";
+          } else if (this->backoff_) {
+            status = "Connection failed: switch the CT off and on again";
           } else {
             status = "Waiting for the CT (switch it on)";
           }

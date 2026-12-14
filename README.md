@@ -85,8 +85,10 @@ reboots. The assignment depends on the order under `batteries:`.
 Several batteries can be paired one after another in one pairing window. A battery the ESP32
 already has a bond for is paired again in pairing mode (the old bond is removed first).
 
-**"Forget all batteries"** drops all connections, removes *all* BLE bonds of the ESP32 and clears
-the learned slots. MAC addresses and serials set in YAML stay.
+**"Forget all batteries"** drops all battery connections, removes the BLE bonds of the batteries
+the component knows (learned and configured slots, plus a battery that is being paired) and clears
+the learned slots. Other bonds of the ESP32, e.g. the one of a Festool CT (`festool_ct`), are
+kept. MAC addresses and serials set in YAML stay.
 
 ## Operation
 
@@ -206,9 +208,11 @@ after each power-on of the CT. **Nothing of this has been tested on real hardwar
 4. From then on no button is needed: the CT advertises for ~15 s after each power-on, and the ESP32
    connects and encrypts with the stored bond.
 
-If the CT does not accept the bond any more (e.g. it was reset), "CT status" shows "Bond rejected …".
-After three rejections in a row the ESP32 removes the bond by itself; or press **"Pair CT"** (action
-`festool_ct.pair`), which removes the bond right away. Then put the CT in app mode again.
+If the CT does not accept the stored key any more (e.g. it was reset), "CT status" shows "CT
+rejected the stored pairing: press 'Pair CT' …". Press **"Pair CT"** (action `festool_ct.pair`),
+which removes the CT's bond on the ESP32, then hold the CT's Bluetooth button for 3 s (app mode).
+The ESP32 never removes a bond by itself: timeouts or a lost link during encryption are only
+retried, so a good bond is not lost to a transient failure.
 
 ### How it works
 
@@ -225,14 +229,19 @@ After three rejections in a row the ESP32 removes the bond by itself; or press *
 | Answer | "connected"; power/suction published. Every 30 s (`poll_interval`) the state is queried again as a liveness check; two unanswered queries drop the link. |
 
 Commands are queued and sent one at a time (request ids 1…127, answer matched by id, 5 s timeout).
-A command given while the CT is not connected is kept for 10 s, so a tool start right after the CT
-was switched on still starts it. State answers within 1.5 s after a command are ignored (the CT may
+A command given while the CT is not connected is kept until the next connection: a power command
+(on/off, latest wins) for up to 2 minutes, other commands for 10 s. So a tool start right after the
+CT was switched on still starts it, and a turn-off at the end of the run-on is not lost if the link
+was down at that moment. State answers within 1.5 s after a command are ignored (the CT may
 still report the old state there).
 
-Failed attempts: each failed connection makes the CT advertise again for ~4 s. Pairing failures (no
-bond, CT not in app mode) pause connecting for 20 s, so the CT goes quiet again (app mode lasts 60 s,
-so it is still caught). Other failures are retried right away and paused (30 s … 5 min) after three
-in a row. A pause means the CT is only reconnected after its next power-on or app mode.
+Failed attempts: each failed connection makes the CT advertise again for ~4 s. After a pairing
+failure (no bond, CT not in app mode) and after three other failures in a row, the ESP32 ignores
+the CT's adverts for the first 6 s after the disconnect, i.e. that ~4 s burst, instead of
+connecting again and again. Any later advert can only come from a power-on or app mode (a user
+action) and is connected right away. So switching the CT off and on, or putting it in app mode,
+always gives a new attempt. (A device without the FMP service, e.g. a wrong MAC, is ignored for
+60 s after each attempt.)
 
 ### Configuration
 
@@ -268,9 +277,23 @@ binary_sensor:
       name: "Tool running"
       on_press:
         - script.stop: ct_run_on
-        - festool_ct.turn_on: ct
+        # Only a CT that is not already running (e.g. started by hand) is taken over by the tools.
+        - if:
+            condition:
+              not:
+                festool_ct.is_on: ct
+            then:
+              - globals.set:
+                  id: ct_started_by_tools
+                  value: "true"
+              - festool_ct.turn_on: ct
       on_release:
         - script.execute: ct_run_on
+
+globals:
+  - id: ct_started_by_tools
+    type: bool
+    initial_value: "false"
 
 script:
   - id: ct_run_on
@@ -279,10 +302,18 @@ script:
       - delay: !lambda "return id(run_on_delay).state * 1000;"
       - if:
           condition:
-            binary_sensor.is_off: any_running
+            and:
+              - binary_sensor.is_off: any_running
+              - lambda: "return id(ct_started_by_tools);"
           then:
+            - globals.set:
+                id: ct_started_by_tools
+                value: "false"
             - festool_ct.turn_off: ct
 ```
+
+The CT is only switched off by the automation if the automation switched it on; a CT started by
+hand keeps running.
 
 ### Entities
 
@@ -293,7 +324,7 @@ script:
 | `button` | `identify` | lights the CT's Bluetooth LED for 10 s |
 | `button` | `pair` | removes the bond; pair again in app mode (config) |
 | `binary_sensor` | `connected` | link encrypted and the CT answers (diagnostic) |
-| `text_sensor` | `status` | e.g. "Connected", "Pairing", "Not paired: hold the CT's Bluetooth button 3 s (app mode)", "Pairing failed: …", "Bond rejected …" (diagnostic) |
+| `text_sensor` | `status` | e.g. "Connected", "Pairing", "Not paired: hold the CT's Bluetooth button 3 s (app mode)", "Pairing failed: …", "CT rejected the stored pairing: press 'Pair CT' …", "Connection failed: switch the CT off and on again" (diagnostic) |
 | `sensor` | `battery_1`, `battery_2` | cordless CTs (CTLC) only: bytes 8/9 of the CT's manufacturer data 0x044F, believed to be the charge of its two batteries (**unverified**). Only updated while the CT advertises, i.e. at power-on and after disconnects, not while connected. |
 
 ### Coexistence with `festool_asi`
@@ -320,7 +351,11 @@ battery; `esp32_ble: max_connections` must cover both.
   a battery's tool-on burst can be missed. This only happens when the CT has just been switched on.
 - The CT itself also acts as a battery receiver. Batteries paired with the CT start it directly;
   `festool-ct.yaml` is meant for batteries paired with the ESP32 (any number, permanently).
-- After a pause (see above) the CT is only reconnected at its next power-on or app mode.
+- After repeated failures (see above) the CT is only reconnected at its next power-on or app mode.
+  This relies on the documented advertising behaviour (~15 s after power-on, ~4 s after a
+  disconnect, 60 s in app mode). A CT that advertised permanently would be retried about every 6 s.
+- A power command waits up to 2 minutes for the next connection. If the CT is switched on by hand
+  within that time, a pending turn-off from the run-on still switches it off.
 
 ## License
 

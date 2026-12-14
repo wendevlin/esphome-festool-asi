@@ -6,6 +6,7 @@
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstring>
 #include <memory>
@@ -298,8 +299,24 @@ void FestoolASI::stop_pairing() {
 }
 
 void FestoolASI::forget_batteries() {
-  ESP_LOGW(TAG, "Forgetting all batteries: closing links, removing all BLE bonds, clearing learned slots");
+  ESP_LOGW(TAG, "Forgetting all batteries: closing links, removing their BLE bonds, clearing learned slots");
   this->stop_pairing();
+  // Collect the battery addresses before the pairing attempt (if any) restores its slot: the address
+  // being paired may already have a bond. Only bonds of these addresses are removed; other bonds of
+  // the ESP32 (e.g. a Festool CT of the festool_ct component) are kept.
+  std::vector<uint64_t> known;
+  auto add_known = [&known](uint64_t address) {
+    if (address != 0 && std::find(known.begin(), known.end(), address) == known.end())
+      known.push_back(address);
+  };
+  for (auto *bat : this->batteries_) {
+    add_known(bat->address_);
+    add_known(bat->configured_address_);
+    if (bat->pairing_)
+      add_known(bat->pairing_prev_address_);
+  }
+  add_known(this->pair_retry_address_);
+
   if (this->pairing_slot_ != nullptr)
     this->pairing_failed_(this->pairing_slot_, "forget requested");
   for (auto *bat : this->batteries_)
@@ -311,6 +328,14 @@ void FestoolASI::forget_batteries() {
       auto list = std::make_unique<esp_ble_bond_dev_t[]>(num);
       if (esp_ble_get_bond_device_list(&num, list.get()) == ESP_OK) {
         for (int i = 0; i < num; i++) {
+          bool is_battery = false;
+          for (size_t k = 0; k < known.size() && !is_battery; k++) {
+            esp_bd_addr_t bda;
+            uint64_to_bda(known[k], bda);
+            is_battery = memcmp(bda, list[i].bd_addr, sizeof(esp_bd_addr_t)) == 0;
+          }
+          if (!is_battery)
+            continue;
           char mac[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
           format_mac_addr_upper(list[i].bd_addr, mac);
           ESP_LOGI(TAG, "Removing bond %s", mac);
