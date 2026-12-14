@@ -139,7 +139,6 @@ In lambdas, `id(battery_1)->is_running()` and `id(battery_1)->is_paired()` give 
 | `binary_sensor` | `connected` | battery | BLE link up (diagnostic) |
 | `binary_sensor` | `any_running` | global | any tool running |
 | `binary_sensor` | `pairing` | global | pairing mode active |
-| `sensor` | `battery_level` | battery | state of charge in %, only from pairing adverts (FE39 byte 1) |
 | `text_sensor` | `serial`, `material`, `mac_address` | battery | from manufacturer data 0x044F or the slot |
 | `button` | `start_pairing`, `forget_batteries` | global | see above |
 | `button` | `forget` | battery | forget only this battery |
@@ -147,7 +146,7 @@ In lambdas, `id(battery_1)->is_running()` and `id(battery_1)->is_paired()` give 
 With the example configuration (device name `festool-asi`, friendly name "Festool ASI") the entities
 in Home Assistant are called e.g. `binary_sensor.festool_asi_tool_running`,
 `binary_sensor.festool_asi_battery_1_tool_running`, `binary_sensor.festool_asi_pairing_mode`,
-`sensor.festool_asi_battery_1_level`, `switch.festool_asi_vacuum`, `button.festool_asi_pair_battery`.
+`switch.festool_asi_vacuum`, `button.festool_asi_pair_battery`.
 
 ## Scan parameters and Wi-Fi
 
@@ -171,8 +170,8 @@ scanner.
   only reported when the battery drops the connection ~12.5 s after switching off.
 - **Lockout:** a new burst only comes if the tool was off long enough (11.5 s too short, 24.5 s ok).
   A restart shortly after switching off may not be reported.
-- **State of charge** is only available during the pairing window (button on the battery), not in
-  operation.
+- **No state of charge sensor.** The battery only sends it in its pairing window (after its button is
+  pressed), never in operation, so it is only shown in the log when pairing.
 - **Untested:** whether a battery bonded to this ESP32 still works with a real CT (the battery
   accepts several bonds; whether a new bond evicts an old one is open).
 - Whether a reconnection with stored keys always produces `AUTH_CMPL` does not matter for operation

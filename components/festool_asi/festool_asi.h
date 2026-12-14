@@ -27,9 +27,6 @@
 #ifdef USE_BINARY_SENSOR
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #endif
-#ifdef USE_SENSOR
-#include "esphome/components/sensor/sensor.h"
-#endif
 #ifdef USE_TEXT_SENSOR
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
@@ -78,9 +75,6 @@ class FestoolBattery {
   void set_running_binary_sensor(binary_sensor::BinarySensor *s) { this->running_bs_ = s; }
   void set_connected_binary_sensor(binary_sensor::BinarySensor *s) { this->connected_bs_ = s; }
 #endif
-#ifdef USE_SENSOR
-  void set_battery_level_sensor(sensor::Sensor *s) { this->battery_level_sensor_ = s; }
-#endif
 #ifdef USE_TEXT_SENSOR
   void set_serial_text_sensor(text_sensor::TextSensor *s) { this->serial_ts_ = s; }
   void set_material_text_sensor(text_sensor::TextSensor *s) { this->material_ts_ = s; }
@@ -111,9 +105,6 @@ class FestoolBattery {
   binary_sensor::BinarySensor *running_bs_{nullptr};
   binary_sensor::BinarySensor *connected_bs_{nullptr};
 #endif
-#ifdef USE_SENSOR
-  sensor::Sensor *battery_level_sensor_{nullptr};
-#endif
 #ifdef USE_TEXT_SENSOR
   text_sensor::TextSensor *serial_ts_{nullptr};
   text_sensor::TextSensor *material_ts_{nullptr};
@@ -142,7 +133,6 @@ class FestoolBattery {
   esp_ble_addr_type_t addr_type_{BLE_ADDR_TYPE_RANDOM};
   LinkState link_{LinkState::IDLE};
   uint8_t index_;
-  int8_t battery_level_{-1};
   bool running_{false};
   bool pairing_{false};             ///< This slot is the target of the pairing attempt in flight
   bool link_for_pairing_{false};    ///< Current link was opened for pairing (link-up does not mean "running")

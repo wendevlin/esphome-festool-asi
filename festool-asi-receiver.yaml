@@ -105,16 +105,6 @@ binary_sensor:
     running:
       name: "Battery 3 tool running"
 
-sensor:
-  - platform: festool_asi
-    battery: battery_1
-    battery_level:
-      name: "Battery 1 level"
-  - platform: festool_asi
-    battery: battery_2
-    battery_level:
-      name: "Battery 2 level"
-
 text_sensor:
   - platform: festool_asi
     battery: battery_1

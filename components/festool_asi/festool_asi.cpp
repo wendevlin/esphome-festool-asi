@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <cinttypes>
-#include <cmath>
 #include <cstring>
 #include <memory>
 
@@ -354,7 +353,6 @@ void FestoolASI::forget_batteries() {
     bat->learned_ = false;
     bat->serial_ = bat->configured_serial_;
     bat->material_ = 0;
-    bat->battery_level_ = -1;
     bat->paired_in_window_ = false;
     this->save_slot_(bat);
     this->publish_slot_info_(bat);
@@ -413,12 +411,7 @@ void FestoolASI::forget_battery(FestoolBattery *bat) {
   bat->learned_ = false;
   bat->serial_ = bat->configured_serial_;
   bat->material_ = 0;
-  bat->battery_level_ = -1;
   bat->paired_in_window_ = false;
-#ifdef USE_SENSOR
-  if (bat->battery_level_sensor_ != nullptr)
-    bat->battery_level_sensor_->publish_state(NAN);
-#endif
   this->save_slot_(bat);
   global_preferences->sync();
   this->publish_slot_info_(bat);
@@ -656,16 +649,6 @@ bool FestoolASI::parse_device(const espbt::ESPBTDevice &device) {
 }
 
 void FestoolASI::apply_adv_info_(FestoolBattery *bat, const AdvInfo &info) {
-#ifdef USE_SENSOR
-  if (info.soc >= 0 && info.soc != bat->battery_level_) {
-    bat->battery_level_ = info.soc;
-    if (bat->battery_level_sensor_ != nullptr)
-      bat->battery_level_sensor_->publish_state(info.soc);
-  }
-#else
-  if (info.soc >= 0)
-    bat->battery_level_ = info.soc;
-#endif
   if (info.serial != 0 && !bat->pairing_ && (info.serial != bat->serial_ || info.material != bat->material_)) {
     bat->serial_ = info.serial;
     bat->material_ = info.material;
