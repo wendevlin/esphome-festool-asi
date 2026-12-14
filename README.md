@@ -223,9 +223,11 @@ after flashing. An address learned with "Pair CT" is stored on the ESP32 and tak
 `ct_mac`.
 
 If the CT does not accept the stored key any more (e.g. it was reset), "CT status" shows "CT
-rejected the stored pairing: press 'Pair CT' …". **"Pair CT"** removes the CT's bond on the ESP32
-and opens the pairing mode again; then hold the CT's Bluetooth button for 3 s (app mode). The same
-switches the ESP32 to another CT. The ESP32 never removes a bond by itself: timeouts or a lost link
+rejected the stored pairing: press 'Pair CT' …". Press **"Pair CT"** and hold the CT's Bluetooth
+button for 3 s (app mode): the ESP32 tries the stored bond first and, when the CT rejects it,
+removes it and pairs again. The same switches the ESP32 to another CT. The address is stored only
+once the CT answers; if the pairing mode ends without that, the previous CT and its bond stay as
+they were. The ESP32 never removes a bond by itself: timeouts or a lost link
 during encryption are only retried, so a good bond is not lost to a transient failure.
 
 ### How it works
@@ -293,10 +295,13 @@ binary_sensor:
       on_press:
         - script.stop: ct_run_on
         # Only a CT that is not already running (e.g. started by hand) is taken over by the tools.
+        # A CT the tools still own (its run-on "off" may be queued) is switched on again.
         - if:
             condition:
-              not:
-                festool_ct.is_on: ct
+              or:
+                - not:
+                    festool_ct.is_on: ct
+                - lambda: "return id(ct_started_by_tools);"
             then:
               - globals.set:
                   id: ct_started_by_tools
@@ -321,14 +326,26 @@ script:
               - binary_sensor.is_off: any_running
               - lambda: "return id(ct_started_by_tools);"
           then:
-            - globals.set:
-                id: ct_started_by_tools
-                value: "false"
             - festool_ct.turn_off: ct
+
+switch:
+  - platform: festool_ct
+    power:
+      name: "CT"
+      on_turn_off:
+        # The CT reported "off" (not just a lost link): the tools no longer own it.
+        - if:
+            condition:
+              festool_ct.is_connected: ct
+            then:
+              - globals.set:
+                  id: ct_started_by_tools
+                  value: "false"
 ```
 
 The CT is only switched off by the automation if the automation switched it on; a CT started by
-hand keeps running.
+hand keeps running. A power command that was sent but not answered before the link dropped is sent
+again after the reconnect (within its 2 minutes).
 
 ### Entities
 
@@ -337,7 +354,7 @@ hand keeps running.
 | `switch` | `power` | motor on/off; the state comes from the CT (power `1` = on, `3` = off, `2` "auto" (unverified) is shown as off). Off while not connected. |
 | `number` | `suction` | suction in % (20–100). **The suction command is untested.** |
 | `button` | `identify` | lights the CT's Bluetooth LED for 10 s |
-| `button` | `pair` | removes the bond; pair again in app mode (config) |
+| `button` | `pair` | pairing mode: pairs the next CT in app mode and learns its address (config) |
 | `binary_sensor` | `connected` | link encrypted and the CT answers (diagnostic) |
 | `text_sensor` | `status` | e.g. "Connected", "Pairing", "Not paired: hold the CT's Bluetooth button 3 s (app mode)", "Pairing failed: …", "CT rejected the stored pairing: press 'Pair CT' …", "Connection failed: switch the CT off and on again" (diagnostic) |
 | `sensor` | `battery_1`, `battery_2` | cordless CTs (CTLC) only: bytes 8/9 of the CT's manufacturer data 0x044F, believed to be the charge of its two batteries (**unverified**). Only updated while the CT advertises, i.e. at power-on and after disconnects, not while connected. |

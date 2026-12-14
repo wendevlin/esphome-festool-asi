@@ -36,7 +36,9 @@ api:
     key: !secret api_encryption_key
 
 ota:
-  - platform: esphome  # encrypted with the api key
+  - platform: esphome
+    # Require encryption with the api key (without this block, plaintext uploads are accepted too).
+    encryption: {}
 
 esp32_ble:
   # One connection slot per battery (a tool keeps its link up while it runs) plus one for the CT,
@@ -85,11 +87,14 @@ binary_sensor:
       on_press:
         - script.stop: ct_run_on
         # Take the CT over only if it is not running already (e.g. started by hand); only then
-        # the run-on switches it off again.
+        # the run-on switches it off again. A CT the tools still own (its run-on "off" may be
+        # queued or in flight) is switched on again, which replaces that "off".
         - if:
             condition:
-              not:
-                festool_ct.is_on: ct
+              or:
+                - not:
+                    festool_ct.is_on: ct
+                - lambda: "return id(ct_started_by_tools);"
             then:
               - globals.set:
                   id: ct_started_by_tools
@@ -132,6 +137,15 @@ switch:
   - platform: festool_ct
     power:
       name: "CT"
+      on_turn_off:
+        # The CT reported "off" (not just a lost link): the tools no longer own it.
+        - if:
+            condition:
+              festool_ct.is_connected: ct
+            then:
+              - globals.set:
+                  id: ct_started_by_tools
+                  value: "false"
 
 number:
   - platform: festool_ct
@@ -182,7 +196,5 @@ script:
               - binary_sensor.is_off: any_running
               - lambda: "return id(ct_started_by_tools);"
           then:
-            - globals.set:
-                id: ct_started_by_tools
-                value: "false"
+            # ct_started_by_tools is cleared once the CT reports "off" (switch on_turn_off).
             - festool_ct.turn_off: ct

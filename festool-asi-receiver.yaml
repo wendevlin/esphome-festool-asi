@@ -33,7 +33,9 @@ api:
     key: !secret api_encryption_key
 
 ota:
-  - platform: esphome  # encrypted with the api key
+  - platform: esphome
+    # Require encryption with the api key (without this block, plaintext uploads are accepted too).
+    encryption: {}
 
 esp32_ble:
   # One connection slot per battery (a tool keeps its link up while it runs).
