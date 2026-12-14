@@ -116,14 +116,6 @@ binary_sensor:
       name: "CT connected"
 
 sensor:
-  - platform: festool_asi
-    battery: battery_1
-    battery_level:
-      name: "Battery 1 level"
-  - platform: festool_asi
-    battery: battery_2
-    battery_level:
-      name: "Battery 2 level"
   # Cordless CTs (CTLC) only; unverified meaning, updated only while the CT advertises.
   - platform: festool_ct
     battery_1:
