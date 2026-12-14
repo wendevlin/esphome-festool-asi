@@ -1,8 +1,9 @@
 # Festool ASI receiver and CT control for ESPHome
 
 > [!WARNING]
-> **Alpha.** This project is at an early stage and has not been tested on real hardware yet.
-> Expect bugs and breaking changes.
+> **Alpha.** This project is at an early stage. `festool_asi` (battery pairing and tool start/stop)
+> works on an ESP32-C5; `festool_ct` has not been tested on a real CT yet. Expect bugs and breaking
+> changes.
 >
 > **AI-generated.** The code and documentation were largely written by an AI (Claude). Check the
 > code before you rely on it.
@@ -42,8 +43,8 @@ a suitable, certified relay module or SSR in a proper enclosure. Alternatively, 
 switch a smart plug with `binary_sensor.…_tool_running`.
 
 CI compiles `festool-ct.yaml` for ESP32, ESP32-C3 and ESP32-C5 (Bluedroid) and
-`festool-asi-receiver.yaml` for ESP32. Nothing has been tested on real hardware
-yet. Ready-made ESPHome smart plugs with an ESP32-C3/C5 work as well (take the relay pin from the
+`festool-asi-receiver.yaml` for ESP32. `festool_asi` runs on a real ESP32-C5 (smart plug);
+`festool_ct` is untested on hardware. Ready-made ESPHome smart plugs with an ESP32-C3/C5 work as well (take the relay pin from the
 vendor's configuration). The ESP8266 has no Bluetooth and does not work.
 
 ## Installation

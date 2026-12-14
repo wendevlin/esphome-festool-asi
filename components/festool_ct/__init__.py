@@ -112,7 +112,7 @@ async def to_code(config):
     )
     # Keep the bond when an encryption attempt fails (Bluedroid's default as central
     # removes it, and the CT then needs app mode again). festool_asi sets the same; the
-    # component removes a bond itself after repeated rejections (festool_ct.cpp).
+    # component only removes a bond in pairing mode, when the CT rejects it.
     add_idf_sdkconfig_option(
         "CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL", value=False
     )

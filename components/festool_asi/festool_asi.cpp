@@ -345,9 +345,15 @@ void FestoolASI::forget_batteries() {
     if (bat->configured_address_ == 0)
       this->settle_link_down_(bat, "battery forgotten");
     this->close_link_(bat);
-    // A connection attempt cannot be cancelled; its OPEN event (unmatched then) closes the link.
-    if (bat->configured_address_ == 0 && bat->link_ == LinkState::OPENING)
-      this->set_link_(bat, LinkState::IDLE);
+    // A connection attempt cannot be cancelled; its OPEN event (unmatched then) closes the link. A
+    // configured slot keeps its address: its late link-up must not report a tool start.
+    if (bat->link_ == LinkState::OPENING) {
+      if (bat->configured_address_ == 0) {
+        this->set_link_(bat, LinkState::IDLE);
+      } else {
+        bat->running_on_write_only_ = true;
+      }
+    }
   }
 
   if (esp32_ble::global_ble != nullptr && esp32_ble::global_ble->is_active()) {
@@ -412,9 +418,15 @@ void FestoolASI::forget_battery(FestoolBattery *bat) {
   if (bat->configured_address_ == 0)
     this->settle_link_down_(bat, "battery forgotten");
   this->close_link_(bat);
-  // A connection attempt cannot be cancelled; its OPEN event (unmatched then) closes the link.
-  if (bat->configured_address_ == 0 && bat->link_ == LinkState::OPENING)
-    this->set_link_(bat, LinkState::IDLE);
+  // A connection attempt cannot be cancelled; its OPEN event (unmatched then) closes the link. A
+  // configured slot keeps its address: its late link-up must not report a tool start.
+  if (bat->link_ == LinkState::OPENING) {
+    if (bat->configured_address_ == 0) {
+      this->set_link_(bat, LinkState::IDLE);
+    } else {
+      bat->running_on_write_only_ = true;
+    }
+  }
 
   const bool ble_active = esp32_ble::global_ble != nullptr && esp32_ble::global_ble->is_active();
   for (uint64_t address : addresses) {
