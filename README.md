@@ -122,6 +122,8 @@ festool_asi:
     - logger.log: { format: "Start %u %s", args: [slot, name.c_str()] }
   on_tool_stop:
     - ...
+  on_paired:                      # a battery was paired and bonded; same variables
+    - festool_asi.stop_pairing: asi   # e.g. one battery per pairing window
 ```
 
 Actions: `festool_asi.start_pairing` (optional `duration:`), `festool_asi.stop_pairing`,

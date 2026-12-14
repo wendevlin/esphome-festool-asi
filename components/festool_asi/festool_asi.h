@@ -183,6 +183,9 @@ class FestoolASI : public Component, public espbt::ESPBTClient {
   template<typename F> void add_on_tool_stop_callback(F &&callback) {
     this->tool_stop_callback_.add(std::forward<F>(callback));
   }
+  template<typename F> void add_on_paired_callback(F &&callback) {
+    this->paired_callback_.add(std::forward<F>(callback));
+  }
 
   // --- ESPBTClient (called by esp32_ble_tracker on the main loop) ---
   bool parse_device(const espbt::ESPBTDevice &device) override;
@@ -252,6 +255,7 @@ class FestoolASI : public Component, public espbt::ESPBTClient {
   std::vector<FestoolBattery *> batteries_;
   CallbackManager<void(uint8_t, std::string)> tool_start_callback_;
   CallbackManager<void(uint8_t, std::string)> tool_stop_callback_;
+  CallbackManager<void(uint8_t, std::string)> paired_callback_;
 
 #ifdef USE_BINARY_SENSOR
   binary_sensor::BinarySensor *any_running_bs_{nullptr};

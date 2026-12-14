@@ -29,6 +29,7 @@ CONF_SERIAL = "serial"
 CONF_PAIRING_TIMEOUT = "pairing_timeout"
 CONF_ON_TOOL_START = "on_tool_start"
 CONF_ON_TOOL_STOP = "on_tool_stop"
+CONF_ON_PAIRED = "on_paired"
 
 MAX_BATTERIES = 8
 
@@ -83,6 +84,7 @@ CONFIG_SCHEMA = cv.All(
             ): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_ON_TOOL_START): automation.validate_automation({}),
             cv.Optional(CONF_ON_TOOL_STOP): automation.validate_automation({}),
+            cv.Optional(CONF_ON_PAIRED): automation.validate_automation({}),
         }
     )
     .extend(esp32_ble_tracker.ESP_BLE_DEVICE_SCHEMA)
@@ -117,6 +119,11 @@ _CALLBACK_AUTOMATIONS = (
     automation.CallbackAutomation(
         CONF_ON_TOOL_STOP,
         "add_on_tool_stop_callback",
+        [(cg.uint8, "slot"), (cg.std_string, "name")],
+    ),
+    automation.CallbackAutomation(
+        CONF_ON_PAIRED,
+        "add_on_paired_callback",
         [(cg.uint8, "slot"), (cg.std_string, "name")],
     ),
 )

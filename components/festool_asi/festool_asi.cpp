@@ -526,6 +526,8 @@ void FestoolASI::pairing_succeeded_(FestoolBattery *bat, const esp_ble_auth_cmpl
            "(auth mode 0x%02x). It will now report tool start/stop.",
            mac, bat->serial_, bat->material_, bat->index_, bat->label_, auth.auth_mode);
 
+  this->paired_callback_.call(bat->index_, std::string(bat->label_));
+
   // Drop the pairing link shortly; the next tool-on burst connects again (A.3 -> A.4).
   this->set_timeout(1000u + bat->index_, PAIR_CLOSE_DELAY, [this, bat]() {
     if (bat->link_ == LinkState::UP && bat->link_for_pairing_)
