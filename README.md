@@ -1,4 +1,4 @@
-# Festool ASI receiver for ESPHome
+# Festool ASI receiver and CT control for ESPHome
 
 > [!WARNING]
 > **Alpha.** This project is at an early stage and has not been tested on real hardware yet.
@@ -9,17 +9,28 @@
 >
 > Unofficial and not affiliated with Festool. The protocol was reverse engineered.
 
-An ESP32 poses as a Festool CT dust extractor (role A in [`docs/PROTOCOL.md`](docs/PROTOCOL.md)).
-Paired Festool Bluetooth batteries report "tool on/off" to it. The ESP32 reports this to Home
-Assistant over the native ESPHome API and switches a plain vacuum through a relay with a run-on
-delay.
+Two ESPHome external components for Festool Bluetooth devices (see [`docs/PROTOCOL.md`](docs/PROTOCOL.md)):
 
-- External component: `components/festool_asi/`
-- Example configuration: `festool-asi-receiver.yaml` (generic ESP32 DevKit, ESP-IDF)
-- For Festool CT dust extractors with Bluetooth there is the Home Assistant integration
-  [`wendevlin/ha-festool-ct`](https://github.com/wendevlin/ha-festool-ct).
+- **`festool_asi`** (role A): the ESP32 poses as a Festool CT dust extractor. Paired Festool
+  Bluetooth batteries report "tool on/off" to it. The ESP32 reports this to Home Assistant over the
+  native ESPHome API and switches a plain vacuum through a relay with a run-on delay.
+- **`festool_ct`** (role B): the ESP32 controls a real Festool CT dust extractor with Bluetooth
+  (on/off, suction, identify) over BLE and keeps the connection itself. Together with `festool_asi`
+  the CT starts with any paired battery tool and stops after a run-on delay. See
+  [Festool CT control](#festool-ct-control-festool_ct).
+
+Example configurations (generic ESP32 DevKit, ESP-IDF):
+
+- `festool-asi-receiver.yaml`: batteries → relay that switches a plain vacuum
+- `festool-ct.yaml`: batteries → Festool CT over Bluetooth (no relay)
+
+The Home Assistant integration [`wendevlin/ha-festool-ct`](https://github.com/wendevlin/ha-festool-ct)
+does the CT part through Home Assistant's Bluetooth stack. Through an ESPHome Bluetooth proxy it
+could not reconnect to a paired CT, which is why `festool_ct` keeps the link on a dedicated ESP32.
 
 ## Hardware
+
+`festool-ct.yaml` needs nothing but the ESP32 board. For `festool-asi-receiver.yaml`:
 
 | ESP32 | Connection |
 |---|---|
@@ -30,7 +41,8 @@ The vacuum must start by itself when power returns (switch left on). Only switch
 a suitable, certified relay module or SSR in a proper enclosure. Alternatively, Home Assistant can
 switch a smart plug with `binary_sensor.…_tool_running`.
 
-CI compiles for ESP32, ESP32-C3 and ESP32-C5 (Bluedroid). Nothing has been tested on real hardware
+CI compiles `festool-ct.yaml` for ESP32, ESP32-C3 and ESP32-C5 (Bluedroid) and
+`festool-asi-receiver.yaml` for ESP32. Nothing has been tested on real hardware
 yet. Ready-made ESPHome smart plugs with an ESP32-C3/C5 work as well (take the relay pin from the
 vendor's configuration). The ESP8266 has no Bluetooth and does not work.
 
@@ -41,14 +53,14 @@ Load the component from GitHub in your own ESPHome configuration:
 ```yaml
 external_components:
   - source: github://wendevlin/esphome-festool-asi@main
-    components: [festool_asi]
+    components: [festool_asi, festool_ct]
 ```
 
-Or clone the repository and build the example:
+Or clone the repository and build an example:
 
 ```bash
 cp secrets.yaml.example secrets.yaml   # fill in Wi-Fi and API key
-esphome run festool-asi-receiver.yaml
+esphome run festool-asi-receiver.yaml  # or festool-ct.yaml (set ct_mac first)
 ```
 
 `secrets.yaml` and `.esphome/` are ignored by git. Build with the default `esp-idf` toolchain (not
@@ -138,7 +150,7 @@ different channels and is practically never missed. While a connection is being 
 (example: 3). `connection_timeout: 10s` limits how long a missed connection attempt blocks the
 scanner.
 
-## Known limitations / open points
+## Known limitations / open points (batteries)
 
 - **No real background connection.** Bluedroid (ESP-IDF) does not support accept-list
   auto-connect (`is_direct=false` is not implemented there). Instead the ESP32 connects directly as
@@ -174,6 +186,141 @@ scanner.
   sees no serial; slots with `serial:` are then not matched. Use `mac_address:` in that case, or scan
   with `active: true` for pairing.
 - Writes on the pairing link are ignored (no short "running" while pairing).
+
+## Festool CT control (`festool_ct`)
+
+The ESP32 connects to a Festool CT dust extractor with Bluetooth (tested protocol: CTLC SYS I, see
+[`docs/PROTOCOL.md`](docs/PROTOCOL.md) part B) and keeps the connection. It reconnects on its own
+after each power-on of the CT. **Nothing of this has been tested on real hardware yet.**
+
+### Setup
+
+1. Find the CT's Bluetooth MAC address, e.g. with the nRF Connect app: hold the CT's Bluetooth
+   button `((•))` for 3 s (fast blue blink = app mode, 60 s) and look for `CTLC SYS I <serial>` (or
+   another `CT…` name). Put it into the `ct_mac` substitution of `festool-ct.yaml`.
+2. Flash the ESP32 (`esphome run festool-ct.yaml`).
+3. **Pair once:** hold the CT's Bluetooth button for 3 s (app mode). The ESP32 connects, pairs
+   (LE Secure Connections, Just Works, bonding) and stores the bond. The log shows
+   `Link encrypted (paired and bonded …)` and `Connected (power 3, suction 33 %)`; "CT status"
+   shows "Connected".
+4. From then on no button is needed: the CT advertises for ~15 s after each power-on, and the ESP32
+   connects and encrypts with the stored bond.
+
+If the CT does not accept the bond any more (e.g. it was reset), "CT status" shows "Bond rejected …".
+After three rejections in a row the ESP32 removes the bond by itself; or press **"Pair CT"** (action
+`festool_ct.pair`), which removes the bond right away. Then put the CT in app mode again.
+
+### How it works
+
+`festool_ct` is a node of ESPHome's [`ble_client`](https://esphome.io/components/ble_client/), one
+`ble_client` per CT:
+
+| Step | Who |
+|---|---|
+| CT advertises (power-on ~15 s, ~4 s after a disconnect, 60 s in app mode) | `ble_client` (`auto_connect`) stops the scan and connects directly; Bluedroid has no background connect, and nothing is attempted while the CT is off |
+| Link up | `festool_ct` calls `esp_ble_set_encryption(…, ESP_BLE_SEC_ENCRYPT_NO_MITM)`: with a bond Bluedroid encrypts with the stored key, without one it pairs (the CT only accepts that in app mode). `ble_client` itself never encrypts a link. |
+| Service discovery (open on the CT) | `ble_client`, in parallel |
+| Encrypted + discovered | subscribe to `3734fe02` (notify) |
+| Subscribed | state query (`AA 01 00`, also the handshake) on `3734fe03` (write without response, ≤ 20-byte chunks) |
+| Answer | "connected"; power/suction published. Every 30 s (`poll_interval`) the state is queried again as a liveness check; two unanswered queries drop the link. |
+
+Commands are queued and sent one at a time (request ids 1…127, answer matched by id, 5 s timeout).
+A command given while the CT is not connected is kept for 10 s, so a tool start right after the CT
+was switched on still starts it. State answers within 1.5 s after a command are ignored (the CT may
+still report the old state there).
+
+Failed attempts: each failed connection makes the CT advertise again for ~4 s. Pairing failures (no
+bond, CT not in app mode) pause connecting for 20 s, so the CT goes quiet again (app mode lasts 60 s,
+so it is still caught). Other failures are retried right away and paused (30 s … 5 min) after three
+in a row. A pause means the CT is only reconnected after its next power-on or app mode.
+
+### Configuration
+
+```yaml
+ble_client:
+  - id: ct_client
+    mac_address: C0:00:00:00:00:03   # the CT
+    auto_connect: true               # required (festool_ct switches it off while pausing)
+
+festool_ct:
+  - id: ct
+    ble_client_id: ct_client
+    poll_interval: 30s               # optional
+
+esp32_ble:
+  max_connections: 4                 # batteries (festool_asi) + 1 per CT
+```
+
+Several CTs: one `ble_client` and one `festool_ct` entry each; set `festool_ct_id:` on the entity
+platforms.
+
+Actions: `festool_ct.turn_on`, `festool_ct.turn_off`, `festool_ct.set_suction` (`suction: 20…100`,
+templatable), `festool_ct.identify`, `festool_ct.pair`. Conditions: `festool_ct.is_connected`,
+`festool_ct.is_on`.
+
+Battery tool → CT with run-on delay (from `festool-ct.yaml`):
+
+```yaml
+binary_sensor:
+  - platform: festool_asi
+    any_running:
+      id: any_running
+      name: "Tool running"
+      on_press:
+        - script.stop: ct_run_on
+        - festool_ct.turn_on: ct
+      on_release:
+        - script.execute: ct_run_on
+
+script:
+  - id: ct_run_on
+    mode: restart
+    then:
+      - delay: !lambda "return id(run_on_delay).state * 1000;"
+      - if:
+          condition:
+            binary_sensor.is_off: any_running
+          then:
+            - festool_ct.turn_off: ct
+```
+
+### Entities
+
+| Platform | Key | Meaning |
+|---|---|---|
+| `switch` | `power` | motor on/off; the state comes from the CT (power `1` = on, `3` = off, `2` "auto" (unverified) is shown as off). Off while not connected. |
+| `number` | `suction` | suction in % (20–100). **The suction command is untested.** |
+| `button` | `identify` | lights the CT's Bluetooth LED for 10 s |
+| `button` | `pair` | removes the bond; pair again in app mode (config) |
+| `binary_sensor` | `connected` | link encrypted and the CT answers (diagnostic) |
+| `text_sensor` | `status` | e.g. "Connected", "Pairing", "Not paired: hold the CT's Bluetooth button 3 s (app mode)", "Pairing failed: …", "Bond rejected …" (diagnostic) |
+| `sensor` | `battery_1`, `battery_2` | cordless CTs (CTLC) only: bytes 8/9 of the CT's manufacturer data 0x044F, believed to be the charge of its two batteries (**unverified**). Only updated while the CT advertises, i.e. at power-on and after disconnects, not while connected. |
+
+### Coexistence with `festool_asi`
+
+Both components can run on one ESP32 (`festool-ct.yaml`). They set the same Bluedroid security
+parameters (LE Secure Connections + bonding, no MITM, IO capability "none") and both disable
+`CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL`. `festool_asi` uses its own GATT client app
+and GATT server; the CT uses the GATT client app of its `ble_client`. Each component only handles
+events of its own devices. `ble_client` reserves one connection slot per CT, `festool_asi` one per
+battery; `esp32_ble: max_connections` must cover both.
+
+### Known limitations / open points (CT)
+
+- **Untested on real hardware**: pairing from an ESP32, reconnect after power-on, the encryption
+  flow, the suction command, the meaning of the battery bytes.
+- Whether the CT encrypts with a bond made by Bluedroid exactly as with BlueZ, and whether Bluedroid
+  always reports `AUTH_CMPL` when re-encrypting: if nothing arrives within 5 s the component
+  subscribes anyway, and the CT's answer to the CCCD write decides.
+- The CT's MAC must be stable. If the CT used a resolvable private address, a fixed `mac_address`
+  would not work (the tested CT used a fixed one).
+- While the CT is connected, `esp32_ble_tracker` keeps the Wi-Fi/BT coexistence preference on
+  Bluetooth (as for any active BLE connection). Wi-Fi throughput may be lower.
+- While the ESP32 connects to the CT (at most `connection_timeout`, 10 s), the scanner is stopped and
+  a battery's tool-on burst can be missed. This only happens when the CT has just been switched on.
+- The CT itself also acts as a battery receiver. Batteries paired with the CT start it directly;
+  `festool-ct.yaml` is meant for batteries paired with the ESP32 (any number, permanently).
+- After a pause (see above) the CT is only reconnected at its next power-on or app mode.
 
 ## License
 

@@ -1,0 +1,262 @@
+#pragma once
+
+// Festool CT dust extractor control over Bluetooth LE (role B / "FMP" of docs/PROTOCOL.md).
+//
+// Built on ESPHome's ble_client: the BLEClient owns the GATT client app, the connection slot, the
+// advert-triggered direct connect (auto_connect) and service discovery. This class is a node of that
+// client and adds what ble_client does not do: it encrypts the link (with the stored bond, or by
+// pairing Just Works if there is none), subscribes to the FMP notifications only once the link is
+// encrypted, and speaks the FMP protocol (fmp.h). It is also an advert listener for the CT's battery
+// levels (manufacturer data 0x044F).
+//
+// Threading: Bluedroid callbacks are queued by esp32_ble and dispatched on the main loop, so all
+// handlers below run on the main loop.
+
+#include "esphome/core/defines.h"
+
+#ifdef USE_ESP32
+
+#include "esphome/core/automation.h"
+#include "esphome/core/component.h"
+#include "esphome/core/helpers.h"
+#include "esphome/components/ble_client/ble_client.h"
+#include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
+
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
+#ifdef USE_SENSOR
+#include "esphome/components/sensor/sensor.h"
+#endif
+#ifdef USE_TEXT_SENSOR
+#include "esphome/components/text_sensor/text_sensor.h"
+#endif
+#ifdef USE_SWITCH
+#include "esphome/components/switch/switch.h"
+#endif
+#ifdef USE_NUMBER
+#include "esphome/components/number/number.h"
+#endif
+
+#include <esp_gap_ble_api.h>
+#include <esp_gattc_api.h>
+
+#include "fmp.h"
+
+namespace esphome::festool_ct {
+
+namespace espbt = esphome::esp32_ble_tracker;
+
+/// Progress of one connection, on top of the ble_client state.
+enum class Phase : uint8_t {
+  IDLE,         ///< no link (ble_client connects on the next advert, unless backing off)
+  ENCRYPTING,   ///< link up: waiting for encryption/pairing and service discovery
+  SUBSCRIBING,  ///< registered for fe02 notifications, waiting for the CCCD write
+  HANDSHAKE,    ///< state query sent, waiting for the answer
+  READY,        ///< CT answers; commands are sent
+};
+
+/// Why the last connection attempts failed (shown in the status text sensor).
+enum class Problem : uint8_t {
+  NONE,
+  PAIRING_REJECTED,   ///< no bond, Just Works pairing failed: CT not in app mode
+  ENCRYPTION_FAILED,  ///< bond exists, but the CT rejected it
+  NO_FMP_SERVICE,     ///< not a CT, or a CT without the FE39 service
+  NOT_RESPONDING,     ///< link up, but no (valid) answer to the state query
+};
+
+class FestoolCT : public Component, public ble_client::BLEClientNode, public espbt::ESPBTDeviceListener {
+ public:
+  void setup() override;
+  void loop() override;
+  void dump_config() override;
+  float get_setup_priority() const override { return setup_priority::AFTER_BLUETOOTH; }
+
+  void set_poll_interval(uint32_t ms) { this->poll_interval_ = ms; }
+
+#ifdef USE_BINARY_SENSOR
+  void set_connected_binary_sensor(binary_sensor::BinarySensor *s) { this->connected_bs_ = s; }
+#endif
+#ifdef USE_SENSOR
+  void set_battery_level_sensor(uint8_t index, sensor::Sensor *s) { this->battery_sensors_[index & 1] = s; }
+#endif
+#ifdef USE_TEXT_SENSOR
+  void set_status_text_sensor(text_sensor::TextSensor *s) { this->status_ts_ = s; }
+#endif
+#ifdef USE_SWITCH
+  void set_power_switch(switch_::Switch *s) { this->power_switch_ = s; }
+#endif
+#ifdef USE_NUMBER
+  void set_suction_number(number::Number *n) { this->suction_number_ = n; }
+#endif
+
+  // --- commands (queued; sent once the CT answers, dropped after COMMAND_EXPIRY) ---
+  void turn_on() { this->set_power(true); }
+  void turn_off() { this->set_power(false); }
+  void set_power(bool on);
+  /// Suction in percent, 20..100 (untested on real hardware).
+  void set_suction(int percent);
+  /// Light the CT's Bluetooth LED steadily for 10 s.
+  void identify();
+  /// Forget this CT's bond and pair again on the next connection (CT must be in app mode).
+  void pair();
+
+  bool is_connected() const { return this->phase_ == Phase::READY; }
+  bool is_on() const { return this->state_.is_on(); }
+  /// Last reported power value: 1 on, 2 "auto" (unverified), 3 off; -1 unknown.
+  int get_power() const { return this->state_.power; }
+  /// Last reported suction in percent, -1 unknown.
+  int get_suction() const { return this->state_.suction; }
+
+  // --- BLEClientNode (events of our ble_client, main loop) ---
+  void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
+                           esp_ble_gattc_cb_param_t *param) override;
+  void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) override;
+
+  // --- ESPBTDeviceListener (adverts, main loop) ---
+  bool parse_device(const espbt::ESPBTDevice &device) override;
+
+ protected:
+  enum RequestKind : uint8_t { REQ_HANDSHAKE, REQ_POLL, REQ_POWER, REQ_SUCTION, REQ_IDENTIFY };
+  struct Request {
+    uint32_t field{0};
+    uint32_t created{0};
+    uint8_t body[12]{};
+    uint8_t body_len{0};
+    RequestKind kind{REQ_POLL};
+  };
+  static constexpr size_t QUEUE_SIZE = 4;
+
+  // connection steps
+  void on_link_up_();
+  void on_link_down_(const char *why);
+  void request_encryption_();
+  bool find_handles_();
+  void try_subscribe_();
+  void on_subscribed_();
+  void on_ready_();
+  void fail_auth_(const char *why, bool count_for_unpair);
+  void fail_setup_(Problem problem, const char *why);
+  /// Drop the link (if any) and treat it as down right away.
+  void disconnect_(const char *why);
+  void start_backoff_(uint32_t ms);
+  void stop_backoff_();
+
+  // requests
+  void enqueue_(RequestKind kind, uint32_t field, const uint8_t *body, size_t body_len);
+  void send_next_();
+  bool send_(const Request &req);
+  void on_request_timeout_();
+
+  // receiving
+  void on_notify_(const uint8_t *data, size_t len);
+  void on_block_(const uint8_t *block, size_t len);
+  void on_message_(const fmp::Message &msg);
+  void apply_state_(const fmp::CTState &state);
+
+  // publishing
+  void publish_state_();
+  void publish_connected_(bool connected);
+  void update_status_();
+
+  void configure_security_();
+  bool is_bonded_();
+  bool is_our_address_(const uint8_t *bda);
+
+#ifdef USE_BINARY_SENSOR
+  binary_sensor::BinarySensor *connected_bs_{nullptr};
+#endif
+#ifdef USE_SENSOR
+  sensor::Sensor *battery_sensors_[2]{nullptr, nullptr};
+#endif
+#ifdef USE_TEXT_SENSOR
+  text_sensor::TextSensor *status_ts_{nullptr};
+#endif
+#ifdef USE_SWITCH
+  switch_::Switch *power_switch_{nullptr};
+#endif
+#ifdef USE_NUMBER
+  number::Number *suction_number_{nullptr};
+#endif
+
+  fmp::FrameDecoder decoder_;
+  fmp::CTState state_;
+  Request queue_[QUEUE_SIZE];
+  const char *last_status_{nullptr};
+
+  uint32_t poll_interval_{30000};
+  uint32_t link_since_{0};     ///< millis() of the link-up
+  uint32_t pending_since_{0};  ///< millis() the pending request was sent
+  uint32_t last_poll_{0};
+  uint32_t last_control_{0};  ///< millis() of the last control command (stale-state guard)
+  uint32_t last_adv_log_{0};
+
+  uint16_t notify_handle_{0};  ///< 3734fe02
+  uint16_t cccd_handle_{0};    ///< its client characteristic configuration descriptor
+  uint16_t write_handle_{0};   ///< 3734fe03
+
+  Phase phase_{Phase::IDLE};
+  Problem problem_{Problem::NONE};
+  RequestKind pending_kind_{REQ_POLL};
+  uint8_t queue_len_{0};
+  uint8_t next_req_id_{1};
+  uint8_t pending_id_{0};
+  uint8_t failures_{0};             ///< consecutive failed connection setups
+  uint8_t encryption_failures_{0};  ///< consecutive rejected encryptions with a stored bond
+  uint8_t poll_failures_{0};
+  int8_t battery_levels_[2]{-1, -1};
+
+  bool pending_{false};
+  bool encrypted_{false};
+  bool encryption_requested_{false};
+  bool services_ok_{false};
+  bool subscribe_requested_{false};
+  bool had_bond_{false};          ///< a bond existed when the link came up
+  bool failure_counted_{false};   ///< this link's failure was already counted
+  bool backoff_{false};
+  bool security_configured_{false};
+  bool have_state_{false};
+};
+
+// ---------------------------------------------------------------------------------------------
+// Actions and conditions
+
+template<typename... Ts> class TurnOnAction : public Action<Ts...>, public Parented<FestoolCT> {
+ public:
+  void play(const Ts &...x) override { this->parent_->turn_on(); }
+};
+
+template<typename... Ts> class TurnOffAction : public Action<Ts...>, public Parented<FestoolCT> {
+ public:
+  void play(const Ts &...x) override { this->parent_->turn_off(); }
+};
+
+template<typename... Ts> class IdentifyAction : public Action<Ts...>, public Parented<FestoolCT> {
+ public:
+  void play(const Ts &...x) override { this->parent_->identify(); }
+};
+
+template<typename... Ts> class PairAction : public Action<Ts...>, public Parented<FestoolCT> {
+ public:
+  void play(const Ts &...x) override { this->parent_->pair(); }
+};
+
+template<typename... Ts> class SetSuctionAction : public Action<Ts...>, public Parented<FestoolCT> {
+ public:
+  TEMPLATABLE_VALUE(int, suction)
+  void play(const Ts &...x) override { this->parent_->set_suction(this->suction_.value(x...)); }
+};
+
+template<typename... Ts> class IsConnectedCondition : public Condition<Ts...>, public Parented<FestoolCT> {
+ public:
+  bool check(const Ts &...x) override { return this->parent_->is_connected(); }
+};
+
+template<typename... Ts> class IsOnCondition : public Condition<Ts...>, public Parented<FestoolCT> {
+ public:
+  bool check(const Ts &...x) override { return this->parent_->is_on(); }
+};
+
+}  // namespace esphome::festool_ct
+
+#endif  // USE_ESP32

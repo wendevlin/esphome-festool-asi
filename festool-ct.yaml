@@ -1,0 +1,173 @@
+# Festool ASI receiver + Festool CT control: Festool Bluetooth batteries report "tool started/stopped"
+# to the ESP32 (festool_asi), and the ESP32 switches a Festool CT dust extractor with Bluetooth on and
+# off over BLE (festool_ct), with a run-on delay. No relay needed. See README.md in this folder.
+
+substitutions:
+  name: festool-ct
+  friendly_name: Festool CT
+  # Bluetooth MAC address of the CT (e.g. from the nRF Connect app or `bluetoothctl scan on`; the CT
+  # advertises as "CTLC SYS I <serial>" for 60 s after holding its Bluetooth button for 3 s).
+  # 00:00:00:00:00:00 never connects.
+  ct_mac: "00:00:00:00:00:00"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+logger:
+  level: DEBUG
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome  # encrypted with the api key
+
+esp32_ble:
+  # One connection slot per battery (a tool keeps its link up while it runs) plus one for the CT,
+  # which stays connected all the time.
+  max_connections: 4
+  # A direct connection attempt to a device whose advertising is already over blocks the scanner until
+  # it times out; keep that short (10 s is the minimum ESPHome allows).
+  connection_timeout: 10s
+
+esp32_ble_tracker:
+  # The battery only advertises for ~1 s when a tool starts: scan continuously with a high duty cycle
+  # (see festool-asi-receiver.yaml and README.md).
+  scan_parameters:
+    interval: 320ms
+    window: 300ms
+    active: false
+    continuous: true
+
+festool_asi:
+  id: asi
+  pairing_timeout: 60s
+  batteries:
+    - id: battery_1
+      name: "Battery 1"
+    - id: battery_2
+      name: "Battery 2"
+    - id: battery_3
+      name: "Battery 3"
+
+ble_client:
+  # One ble_client per CT. It connects as soon as the CT advertises (after power-on, after a
+  # disconnect, in app mode); festool_ct takes care of encryption/pairing.
+  - id: ct_client
+    mac_address: ${ct_mac}
+    auto_connect: true
+
+festool_ct:
+  - id: ct
+    ble_client_id: ct_client
+
+binary_sensor:
+  - platform: festool_asi
+    any_running:
+      id: any_running
+      name: "Tool running"
+      on_press:
+        - script.stop: ct_run_on
+        - festool_ct.turn_on: ct
+      on_release:
+        - script.execute: ct_run_on
+    pairing:
+      name: "Battery pairing mode"
+  - platform: festool_asi
+    battery: battery_1
+    running:
+      name: "Battery 1 tool running"
+  - platform: festool_asi
+    battery: battery_2
+    running:
+      name: "Battery 2 tool running"
+  - platform: festool_asi
+    battery: battery_3
+    running:
+      name: "Battery 3 tool running"
+  - platform: festool_ct
+    connected:
+      name: "CT connected"
+
+sensor:
+  - platform: festool_asi
+    battery: battery_1
+    battery_level:
+      name: "Battery 1 level"
+  - platform: festool_asi
+    battery: battery_2
+    battery_level:
+      name: "Battery 2 level"
+  # Cordless CTs (CTLC) only; unverified meaning, updated only while the CT advertises.
+  - platform: festool_ct
+    battery_1:
+      name: "CT battery 1"
+    battery_2:
+      name: "CT battery 2"
+
+text_sensor:
+  - platform: festool_ct
+    status:
+      name: "CT status"
+
+switch:
+  - platform: festool_ct
+    power:
+      name: "CT"
+
+number:
+  - platform: festool_ct
+    suction:
+      name: "CT suction"
+  - platform: template
+    id: run_on_delay
+    name: "Run-on delay"
+    icon: mdi:timer-outline
+    entity_category: config
+    unit_of_measurement: s
+    min_value: 0
+    max_value: 60
+    step: 1
+    initial_value: 5
+    optimistic: true
+    restore_value: true
+
+button:
+  - platform: festool_asi
+    start_pairing:
+      name: "Pair battery"
+    forget_batteries:
+      name: "Forget all batteries"
+  - platform: festool_ct
+    identify:
+      name: "CT identify"
+    pair:
+      name: "Pair CT"
+
+script:
+  - id: ct_run_on
+    mode: restart
+    then:
+      - delay: !lambda "return id(run_on_delay).state * 1000;"
+      # Only switch off if no other tool has started in the meantime.
+      - if:
+          condition:
+            binary_sensor.is_off: any_running
+          then:
+            - festool_ct.turn_off: ct

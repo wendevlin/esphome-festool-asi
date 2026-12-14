@@ -11,7 +11,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [esp32, esp32c3, esp32c5]
+        # festool-ct.yaml contains festool_asi as well, so it is compiled for every variant; the
+        # relay example only adds a GPIO switch and is compiled once (both are validated everywhere).
+        include:
+          - { example: festool-ct.yaml, variant: esp32 }
+          - { example: festool-ct.yaml, variant: esp32c3 }
+          - { example: festool-ct.yaml, variant: esp32c5 }
+          - { example: festool-asi-receiver.yaml, variant: esp32 }
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -30,21 +36,34 @@ jobs:
           EOF
       - name: Select variant
         if: matrix.variant != 'esp32'
-        # The example targets a classic ESP32 DevKit; the variants only need another chip and a
+        # The examples target a classic ESP32 DevKit; the variants only need another chip and a
         # relay pin that exists on it.
         run: |
           sed -i -e 's/^  board: esp32dev$/  variant: ${{ matrix.variant }}/' \
-                 -e 's/relay_pin: GPIO26/relay_pin: GPIO2/' festool-asi-receiver.yaml
-          grep -n -A1 '^esp32:' festool-asi-receiver.yaml
+                 -e 's/relay_pin: GPIO26/relay_pin: GPIO2/' festool-asi-receiver.yaml festool-ct.yaml
+          grep -n -A1 '^esp32:' festool-asi-receiver.yaml festool-ct.yaml
       - name: Validate
-        run: .venv/bin/esphome config festool-asi-receiver.yaml
+        run: |
+          .venv/bin/esphome config festool-asi-receiver.yaml > /dev/null
+          .venv/bin/esphome config festool-ct.yaml > /dev/null
       - name: Cache ESP-IDF toolchain
         uses: actions/cache@v4
         with:
           path: ~/.cache/esphome
           key: esphome-idf-${{ runner.os }}-${{ matrix.variant }}-2026.11
       - name: Compile
-        run: .venv/bin/esphome compile festool-asi-receiver.yaml
+        run: .venv/bin/esphome compile ${{ matrix.example }}
+
+  protocol-test:
+    # FMP framing (components/festool_ct/fmp.*) on the host, with the frames verified on a real CT.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+              -I components components/festool_ct/fmp.cpp tests/festool_ct/fmp_test.cpp -o fmp_test
+          ./fmp_test
 
   lint:
     runs-on: ubuntu-latest
