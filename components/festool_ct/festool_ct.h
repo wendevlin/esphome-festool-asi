@@ -176,6 +176,8 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   /// Pairing mode: switch the ble_client to this CT and store its address.
   void learn_address_(uint64_t address, const StringRef &name);
   void stop_pairing_(const char *why);
+  void set_pairing_scan_(bool active);
+  void log_pairing_advert_(const espbt::ESPBTDevice &device);
   /// Another festool_ct entry already uses this address.
   bool used_by_other_ct_(uint64_t address) const;
   /// Drop queued commands that waited too long (also while the CT is not connected).
@@ -218,6 +220,8 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   uint32_t last_poll_{0};
   uint32_t last_control_{0};  ///< millis() of the last control command (stale-state guard)
   uint32_t last_adv_log_{0};
+  uint32_t last_pairing_log_{0};     ///< throttles the pairing-mode advert log
+  uint64_t last_pairing_log_addr_{0};
   uint32_t last_link_down_{0};  ///< millis() of the end of the last link / connection attempt
   uint32_t backoff_quiet_{0};   ///< adverts within this time after last_link_down_ are ignored
 
@@ -247,7 +251,8 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   bool security_configured_{false};
   bool have_state_{false};
   bool pairing_{false};            ///< pairing mode: learn the address of the next CT that advertises
-  bool pairing_candidate_{false};  ///< the ble_client address is a CT found in pairing mode, not yet paired
+  bool pairing_candidate_{false};
+  bool pairing_scan_{false};  ///< we switched the scanner to active scanning for the pairing mode  ///< the ble_client address is a CT found in pairing mode, not yet paired
 };
 
 // ---------------------------------------------------------------------------------------------

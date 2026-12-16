@@ -311,6 +311,7 @@ void FestoolCT::pair() {
     this->pairing_candidate_ = false;
   }
   this->pairing_ = true;
+  this->set_pairing_scan_(true);
   this->set_timeout("pairing", this->pairing_timeout_, [this]() { this->stop_pairing_("timed out"); });
   this->update_status_();
 }
@@ -943,6 +944,8 @@ void FestoolCT::apply_state_(const fmp::CTState &state) {
 // Adverts
 
 bool FestoolCT::parse_device(const espbt::ESPBTDevice &device) {
+  if (this->pairing_)
+    this->log_pairing_advert_(device);
   // Pairing mode: adopt the first other CT that advertises, as long as no attempt is under way (the
   // current CT's own failed attempts are handled by the backoff below).
   // The CT that was just disconnected for the pairing mode advertises for a few seconds; that is not the
@@ -1077,6 +1080,70 @@ void FestoolCT::update_status_() {
 // ---------------------------------------------------------------------------------------------
 // Pairing mode
 
+// Scan responses are only requested by an active scan. A passive scan (as in the examples, to save
+// airtime for the batteries' short bursts) may miss the part of the CT's advertising that identifies it,
+// so the pairing mode scans actively and switches back afterwards.
+void FestoolCT::set_pairing_scan_(bool active) {
+  auto *tracker = espbt::global_esp32_ble_tracker;
+  if (tracker == nullptr)
+    return;
+  if (active) {
+    if (this->pairing_scan_ || tracker->get_scan_active())
+      return;
+    this->pairing_scan_ = true;
+  } else {
+    if (!this->pairing_scan_)
+      return;
+    this->pairing_scan_ = false;
+    for (auto *other : ct_instances()) {
+      if (other != this && other->pairing_) {
+        other->pairing_scan_ = true;  // another CT is still pairing: it switches back when it is done
+        return;
+      }
+    }
+  }
+  ESP_LOGD(TAG, "Pairing mode: scanning %s", active ? "actively" : "passively again");
+  tracker->set_scan_active(active);
+  tracker->stop_scan();
+  tracker->set_scan_continuous(true);  // restarts scanning in the new mode once it has stopped
+}
+
+// In pairing mode, log every advert that looks like Festool so a CT that is not recognised shows up.
+void FestoolCT::log_pairing_advert_(const espbt::ESPBTDevice &device) {
+  bool festool = false;
+  for (const auto &md : device.get_manufacturer_datas()) {
+    if (md.uuid.type() == ble_device_base::ESPBTUUID::Type::UUID16 && md.uuid.uuid16() == FESTOOL_COMPANY_ID)
+      festool = true;
+  }
+  for (const auto &sd : device.get_service_datas()) {
+    if (sd.uuid.type() == ble_device_base::ESPBTUUID::Type::UUID16 && sd.uuid.uuid16() == SERVICE_FMP)
+      festool = true;
+  }
+  const StringRef name = device.get_name();
+  if (!festool && !(name.size() >= 2 && name.c_str()[0] == 'C' && name.c_str()[1] == 'T'))
+    return;
+  const uint32_t now = millis();
+  const uint64_t address = device.address_uint64();
+  if (address == this->last_pairing_log_addr_ && now - this->last_pairing_log_ < 2000)
+    return;
+  this->last_pairing_log_addr_ = address;
+  this->last_pairing_log_ = now;
+  char mfr[16 * 3 + 1] = "-";
+  char fmp[16 * 3 + 1] = "-";
+  for (const auto &md : device.get_manufacturer_datas()) {
+    if (md.uuid.type() == ble_device_base::ESPBTUUID::Type::UUID16 && md.uuid.uuid16() == FESTOOL_COMPANY_ID)
+      format_hex_pretty_to(mfr, md.data.data(), std::min<size_t>(md.data.size(), 16), ' ');
+  }
+  for (const auto &sd : device.get_service_datas()) {
+    if (sd.uuid.type() == ble_device_base::ESPBTUUID::Type::UUID16 && sd.uuid.uuid16() == SERVICE_FMP)
+      format_hex_pretty_to(fmp, sd.data.data(), std::min<size_t>(sd.data.size(), 16), ' ');
+  }
+  char addr[espbt::ESPBTDevice::MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+  ESP_LOGI(TAG, "Pairing mode: saw %s '%.*s' rssi %d, 044F: %s, FE39: %s -> %s", device.address_str_to(addr),
+           (int) name.size(), name.c_str(), device.get_rssi(), mfr, fmp,
+           is_ct_advert_(device) ? "CT" : "not a CT");
+}
+
 bool FestoolCT::is_ct_advert_(const espbt::ESPBTDevice &device) {
   for (const auto &md : device.get_manufacturer_datas()) {
     if (md.uuid.type() == ble_device_base::ESPBTUUID::Type::UUID16 && md.uuid.uuid16() == FESTOOL_COMPANY_ID &&
@@ -1087,6 +1154,12 @@ bool FestoolCT::is_ct_advert_(const espbt::ESPBTDevice &device) {
     if (sd.uuid.type() == ble_device_base::ESPBTUUID::Type::UUID16 && sd.uuid.uuid16() == SERVICE_FMP &&
         !sd.data.empty() && sd.data[0] == CT_FMP_FAMILY)
       return true;
+  }
+  // The name (often only in the scan response): CTL…, CTM…, CTH… (CTLC, CTMC are the cordless ones).
+  const StringRef name = device.get_name();
+  if (name.size() >= 3 && name.c_str()[0] == 'C' && name.c_str()[1] == 'T') {
+    const char series = name.c_str()[2];
+    return series == 'L' || series == 'M' || series == 'H';
   }
   return false;
 }
@@ -1121,6 +1194,7 @@ void FestoolCT::stop_pairing_(const char *why) {
       ESP_LOGI(TAG, "[%s] No new CT paired, keeping the previous one", this->parent()->address_str());
   }
   this->pairing_ = false;
+  this->set_pairing_scan_(false);
   this->cancel_timeout("pairing");
   ESP_LOGI(TAG, "Pairing mode ended (%s)", why);
   this->update_status_();

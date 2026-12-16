@@ -212,7 +212,9 @@ after each power-on of the CT. **Nothing of this has been tested on real hardwar
    button `((•))` for 3 s (fast blue blink = app mode, 60 s). Within `pairing_timeout` (60 s) the
    ESP32 takes the first CT that advertises (manufacturer data 0x044F prefix `06` or FE39 family
    `07`), stores its address, connects, pairs (LE Secure Connections, Just Works, bonding) and
-   stores the bond. The log shows `Pairing mode: found CT 'CTLC SYS I …'`,
+   stores the bond. During the pairing mode the ESP32 scans actively (so it also gets the scan
+   responses, which may carry the CT's name and data) and logs every Festool-looking device it hears
+   as `Pairing mode: saw <MAC> '<name>' … -> CT / not a CT`. The log shows `Pairing mode: found CT 'CTLC SYS I …'`,
    `Link encrypted (paired and bonded …)` and `Connected (power 3, suction 33 %)`; "CT status"
    shows "Connected".
 3. From then on no button is needed: the CT advertises for ~15 s after each power-on, and the ESP32
