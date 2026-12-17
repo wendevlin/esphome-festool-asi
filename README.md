@@ -55,6 +55,7 @@ Load the component from GitHub in your own ESPHome configuration:
 external_components:
   - source: github://wendevlin/esphome-festool-asi@main
     components: [festool_asi, festool_ct]
+    refresh: 1h  # ESPHome caches the download for a day by default; this picks up fixes sooner
 ```
 
 Or clone the repository and build an example:

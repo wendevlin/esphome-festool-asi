@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 // Festool CT dust extractor control over Bluetooth LE (role B / "FMP" of docs/PROTOCOL.md).
 //
 // Built on ESPHome's ble_client: the BLEClient owns the GATT client app, the connection slot, the
@@ -177,6 +179,7 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   void learn_address_(uint64_t address, const StringRef &name);
   void stop_pairing_(const char *why);
   void set_pairing_scan_(bool active);
+  void restart_scan_();
   void log_pairing_advert_(const espbt::ESPBTDevice &device);
   /// Another festool_ct entry already uses this address.
   bool used_by_other_ct_(uint64_t address) const;
@@ -220,8 +223,12 @@ class FestoolCT : public Component, public ble_client::BLEClientNode, public esp
   uint32_t last_poll_{0};
   uint32_t last_control_{0};  ///< millis() of the last control command (stale-state guard)
   uint32_t last_adv_log_{0};
-  uint32_t last_pairing_log_{0};     ///< throttles the pairing-mode advert log
-  uint64_t last_pairing_log_addr_{0};
+  /// Throttles the pairing-mode advert log: when each of the last few devices was logged.
+  struct PairingLog {
+    uint64_t address{0};
+    uint32_t time{0};
+  };
+  std::array<PairingLog, 8> pairing_log_{};
   uint32_t last_link_down_{0};  ///< millis() of the end of the last link / connection attempt
   uint32_t backoff_quiet_{0};   ///< adverts within this time after last_link_down_ are ignored
 

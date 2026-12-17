@@ -1104,8 +1104,28 @@ void FestoolCT::set_pairing_scan_(bool active) {
   }
   ESP_LOGD(TAG, "Pairing mode: scanning %s", active ? "actively" : "passively again");
   tracker->set_scan_active(active);
-  tracker->stop_scan();
-  tracker->set_scan_continuous(true);  // restarts scanning in the new mode once it has stopped
+  this->restart_scan_();
+}
+
+// The scan mode is only applied when a scan starts, so restart a running scan.
+void FestoolCT::restart_scan_() {
+  auto *tracker = espbt::global_esp32_ble_tracker;
+  if (tracker == nullptr)
+    return;
+  switch (tracker->get_scanner_state()) {
+    case espbt::ScannerState::RUNNING:
+    case espbt::ScannerState::FAILED:
+      tracker->stop_scan();
+      tracker->set_scan_continuous(true);  // starts again in the new mode once it has stopped
+      break;
+    case espbt::ScannerState::STARTING:
+      // Cannot be stopped while starting; try again shortly.
+      this->set_timeout("pairing_scan", 100, [this]() { this->restart_scan_(); });
+      break;
+    default:
+      // Idle or already stopping (e.g. for a connection): the next start uses the new mode.
+      break;
+  }
 }
 
 // In pairing mode, log every advert that looks like Festool so a CT that is not recognised shows up.
@@ -1122,12 +1142,22 @@ void FestoolCT::log_pairing_advert_(const espbt::ESPBTDevice &device) {
   const StringRef name = device.get_name();
   if (!festool && !(name.size() >= 2 && name.c_str()[0] == 'C' && name.c_str()[1] == 'T'))
     return;
+  // At most one line per device every 2 s (the oldest entry is reused for a new device).
   const uint32_t now = millis();
   const uint64_t address = device.address_uint64();
-  if (address == this->last_pairing_log_addr_ && now - this->last_pairing_log_ < 2000)
+  PairingLog *slot = &this->pairing_log_[0];
+  for (auto &entry : this->pairing_log_) {
+    if (entry.address == address) {
+      slot = &entry;
+      break;
+    }
+    if (now - entry.time > now - slot->time)
+      slot = &entry;
+  }
+  if (slot->address == address && now - slot->time < 2000)
     return;
-  this->last_pairing_log_addr_ = address;
-  this->last_pairing_log_ = now;
+  slot->address = address;
+  slot->time = now;
   char mfr[16 * 3 + 1] = "-";
   char fmp[16 * 3 + 1] = "-";
   for (const auto &md : device.get_manufacturer_datas()) {
